@@ -1,9 +1,12 @@
 #include "clientUDP.h"
+#include "clientTCP.h"
 #include "validation.h"
 
 #include <sstream>
 #include <iostream>
 #include <fstream>
+#include <iomanip>
+#include <vector>
 #include <memory>
 #include <stdexcept>
 
@@ -200,6 +203,48 @@ static void cmd_list(ClientUDP& ds){
     }
 }
 
+// RVR OK [UID Fsize label publication_time availability]* -> tabela legível
+static void checkResponseVRS(const string& reply){
+    if (reply == "RVR NOK\n")                         { cout << "no peers available for this file\n"; return; }
+    if (reply == "RVR ERR\n" || reply == "ERR\n")    { printErr();                                    return; }
+
+    stringstream ss(reply);
+    string code, status;
+    if (!(ss >> code >> status) || code != "RVR" || status != "OK"){
+        cout << "unexpected reply: " << reply;
+        return;
+    }
+
+    // Validar a resposta toda antes de imprimir, para não mostrar meia tabela
+    struct Version{ string uid, fsize, label, time, avail; };
+    vector<Version> versions;
+    Version v;
+    while (ss >> v.uid){
+        if (!(ss >> v.fsize >> v.label >> v.time >> v.avail) ||
+            (v.avail != "AVL" && v.avail != "NAV")){
+            cout << "unexpected reply: " << reply;
+            return;
+        }
+        versions.push_back(v);
+    }
+    if (versions.empty()){ cout << "no peers available for this file\n"; return; }
+
+    cout << left << setw(8)  << "UID"   << setw(12) << "Size (B)" << setw(22) << "Label"
+                 << setw(17) << "Published" << "Status\n";
+    for (const Version& ver : versions)
+        cout << left << setw(8)  << ver.uid  << setw(12) << ver.fsize << setw(22) << ver.label
+                     << setw(17) << ver.time << (ver.avail == "AVL" ? "online" : "offline") << "\n";
+}
+
+static void cmd_versions(const string& filename, ClientTCP& dsTCP){
+    if (!validate_filename(filename)){
+        cout << "Invalid filename (max 24 chars: name of letters, digits, '-' or '_', a '.' and a 3-char extension)\n";
+        return;
+    }
+    string reply;
+    if (!dsTCP.request("VRS " + filename + '\n', reply)) return;   // o erro já foi mostrado
+    checkResponseVRS(reply);
+}
 
 
 int main(int argc, char *argv[]){
@@ -246,9 +291,12 @@ int main(int argc, char *argv[]){
         exit(1);
     }
 
+    // Nenhum dos dois liga ao DS aqui: o TCP só liga dentro de cada pedido
     unique_ptr<ClientUDP> ds;
+    unique_ptr<ClientTCP> dsTCP;
     try{
         ds.reset(new ClientUDP(dsip, dsport));
+        dsTCP.reset(new ClientTCP(dsip, dsport));
     }catch (const exception& e){
         cout << e.what() << "\n";
         exit(1);
@@ -257,26 +305,6 @@ int main(int argc, char *argv[]){
     string input, command;
     User user{};
 
-
-    int fdTCP, n;
-    addrinfo  hintsTCP{}, *resTCP;
-    hintsTCP.ai_family = AF_INET;
-    hintsTCP.ai_socktype = SOCK_STREAM;
-    fdTCP = socket(AF_INET,  SOCK_STREAM, 0);
-    int errcodeTCP = getaddrinfo(dsip.c_str(), dsport.c_str(), &hintsTCP, &resTCP);
-    if (errcodeTCP != 0){
-        throw runtime_error(string("getaddrinfo: ") + gai_strerror(errcodeTCP));
-    }
-    
-    n = connect(fdTCP, resTCP->ai_addr, resTCP->ai_addrlen);
-    if (n==-1) exit(1);
-    timeval tmout{};
-    tmout.tv_sec = 5;
-    if (setsockopt(fdTCP, SOL_SOCKET, SO_RCVTIMEO, &tmout, sizeof(tmout)) < 0){
-        freeaddrinfo(resTCP);
-        close(fdTCP);
-        //throw runtime_error(string("setsockopt: ") + strerror(errno));
-    }
 
     while (!stopped && getline(cin, input)){
         stringstream ss(input);
@@ -318,18 +346,10 @@ int main(int argc, char *argv[]){
             cmd_list(*ds);
 
         } else if (command == "versions"){
-            string filename;
-            if (!(ss >> filename) || (ss >> extra)){
-                cout << "login: expected 2 arguments\n"; continue;
+            if (!(ss >> w1) || (ss >> extra)){
+                cout << "versions: expected 1 argument (filename)\n"; continue;
             }
-            
-            string request = "VRS " + filename + '\n';
-            char reply[128]; 
-            n = write(fdTCP, request.c_str(), request.length());
-            if (n==-1) exit(1);
-            n = read(fdTCP, reply, 128);
-            if (n==-1) exit(1);
-            cout << reply << endl;
+            cmd_versions(w1, *dsTCP);
 
         }else{
             cout << "unknown command '" << command << "'\n";
@@ -338,7 +358,5 @@ int main(int argc, char *argv[]){
 
     if (stopped) cout << "\nInterrupted.\n";
 
-    freeaddrinfo(resTCP);
-    close(fdTCP);
     return 0;
 }
