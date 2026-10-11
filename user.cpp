@@ -4,7 +4,6 @@
 
 #include <sstream>
 #include <iostream>
-#include <fstream>
 #include <iomanip>
 #include <vector>
 #include <memory>
@@ -12,6 +11,7 @@
 
 #include <cstdlib>
 #include <csignal>
+#include <sys/stat.h>
 
 #define DEF_DSPORT "59000"
 #define DEF_DSIP "193.136.138.142"
@@ -59,39 +59,48 @@ class User{
         }
 };
 
+// Mensagens de validação local partilhadas por vários comandos
+static const char* INVALID_FILENAME =
+    "Invalid filename (max 24 chars: name of letters, digits, '-' or '_', a '.' and a 3-char extension)\n";
+static const char* INVALID_LABEL =
+    "Invalid label (1 to 20 chars: letters, digits, '-' or '_')\n";
+
 static void printErr(){
     cout << "request rejected by DS (invalid syntax or values)\n";
 }
 
 static void checkResponseLogin(const string& reply, User& user, const string& uid, const string& pw){
     if      (reply == "RLI OK\n")  { cout << "successful login\n";    user.setUID(uid); user.setPW(pw); user.setLIN(); }
-    else if (reply == "RLI NOK\n") { cout << "incorrect login\n";                                                      }
+    else if (reply == "RLI NOK\n") { cout << "incorrect login attempt\n";                                              }
     else if (reply == "RLI REG\n") { cout << "new user registered\n"; user.setUID(uid); user.setPW(pw); user.setLIN(); }
     else if (reply == "RLI ERR\n" || reply == "ERR\n") { printErr();                                                  }
     else                           { cout << "unexpected reply: " << reply;                                            }
 }
 
-static void checkRespondeLOUT(const string& reply, User& user){
+static void checkResponseLOU(const string& reply, User& user){
     if      (reply == "RLO OK\n")  { cout << "successful logout\n";    user.setLOUT(); }
-    else if (reply == "RLO NLG\n") { cout << "user not logged in\n";                  }
+    // NLG/UNR: para o DS já não há sessão (ex.: o RLO OK perdeu-se e isto é a retransmissão),
+    // por isso o estado local também passa a logout
+    else if (reply == "RLO NLG\n") { cout << "user not logged in\n";   user.setLOUT(); }
     else if (reply == "RLO WRP\n") { cout << "incorrect password\n";                  }
-    else if (reply == "RLO UNR\n") { cout << "unknown user\n";                        }
+    else if (reply == "RLO UNR\n") { cout << "unknown user\n";         user.setLOUT(); }
     else if (reply == "RLO ERR\n" || reply == "ERR\n") { printErr();                 }
     else                           { cout << "unexpected reply: " << reply;           }
 }
 
 static void checkResponseUNR(const string& reply, User& user){
     if      (reply == "RUR OK\n")  { cout << "successful unregister\n";         user.setLOUT(); }
-    else if (reply == "RUR NOK\n") { cout << "unknown user or not logged in\n";                 }
-    else if (reply == "RUR WRP\n") { cout << "incorrect password\n";                            }
-    else if (reply == "RUR UNR\n") { cout << "user not registered\n";                           }
+    // NOK/UNR: para o DS já não há sessão, por isso o estado local também passa a logout
+    else if (reply == "RUR NOK\n") { cout << "user not logged in\n";            user.setLOUT(); }
+    else if (reply == "RUR WRP\n") { cout << "incorrect unregister attempt\n";                  }
+    else if (reply == "RUR UNR\n") { cout << "unknown user\n";                  user.setLOUT(); }
     else if (reply == "RUR ERR\n" || reply == "ERR\n") { printErr();                          }
     else                           { cout << "unexpected reply: " << reply;                     }
 }
 
 static void checkResponsePUB(const string& reply){
     if (reply == "RPB OK\n") { cout << "successful publication\n";}
-    else if (reply == "RPB NOK\n") { cout << "unsuccesful publication\n";}
+    else if (reply == "RPB NOK\n") { cout << "unsuccessful publication\n";}
     else if (reply == "RPB NLG\n") { cout << "user not logged in\n";}
     else if (reply == "RPB WRP\n") { cout << "incorrect password\n";}
     else if (reply == "RPB UNR\n") {cout << "user not registered\n";}
@@ -101,7 +110,7 @@ static void checkResponsePUB(const string& reply){
 
 static void checkResponseREM(const string& reply){
     if (reply == "RRM OK\n") { cout << "successful removal\n";}
-    else if (reply == "RRM NOK\n") { cout << "resource not found\n";} //implica n poder remover pub de outras pessoas?
+    else if (reply == "RRM NOK\n") { cout << "resource not found\n";} // NOK: não foi publicado por ESTE user (não se removem publicações de outros)
     else if (reply == "RRM UNR\n") {cout << "user not registered\n";}
     else if (reply == "RRM WRP\n") {cout << "incorrect password\n";}
     else if (reply == "RRM NLG\n") {cout << "user not logged in\n";}
@@ -136,7 +145,7 @@ static void cmd_logout(User& user, ClientUDP& ds){
     string reply;
     string request = "LOU " + user.getUID() + " " + user.getPW() + '\n';
     if (!ds.sendAndReceive(request, reply)) return;
-    checkRespondeLOUT(reply, user);
+    checkResponseLOU(reply, user);
 }
 
 static void cmd_unregister(User& user, ClientUDP& ds){
@@ -154,18 +163,28 @@ static void cmd_publish(User& user, const string& filename, const string& label,
         cout << "User not logged in\n";
         return;
     }
-    streamsize fSize;
-    ifstream file(filename.c_str(), ios::binary | ios::ate);
-    
-    if (file.is_open()) {
-        fSize = file.tellg();
-        file.close();
-    } else {
-        cout << "Error: file doesn't exit in current directory\n";
+    // Validações locais: se alguma falhar, não se envia nada ao DS
+    if (!validate_filename(filename)){ cout << INVALID_FILENAME; return; }
+    if (!validate_label(label))      { cout << INVALID_LABEL;    return; }
+
+    // stat dá o tamanho sem abrir o ficheiro e distingue ficheiros de diretórios
+    struct stat st;
+    if (stat(filename.c_str(), &st) == -1){
+        cout << "Error: file '" << filename << "' doesn't exist in the current directory\n";
         return;
-    } 
+    }
+    if (!S_ISREG(st.st_mode)){
+        cout << "Error: '" << filename << "' is not a regular file\n";
+        return;
+    }
+    if (!validate_fsize(st.st_size)){
+        cout << "Error: file is too large (max 10000000 bytes)\n";
+        return;
+    }
+
     string reply;
-    string request = "PUB " + user.getUID() + " " + user.getPW() + " " + filename +" " + to_string(fSize) + " " + label + '\n';
+    string request = "PUB " + user.getUID() + " " + user.getPW() + " " + filename + " "
+                   + to_string(st.st_size) + " " + label + '\n';
     if (!ds.sendAndReceive(request, reply)) return;
     checkResponsePUB(reply);
 }
@@ -175,32 +194,48 @@ static void cmd_remove(User& user, const string& filename, ClientUDP& ds){
         cout << "User not logged in\n";
         return;
     }
+    if (!validate_filename(filename)){ cout << INVALID_FILENAME; return; }
+
     string reply;
     string request = "REM " + user.getUID() + " " + user.getPW() +" "+ filename +'\n';
     if (!ds.sendAndReceive(request, reply)) return;
     checkResponseREM(reply);
 }
 
-static void checkResponseLST(string reply){
-    if (reply == "RLS NOK\n") { cout << "no published resources yet\n";}
+// RLS OK filename1 ... filenameN (N <= 50) -> lista numerada
+static void checkResponseLST(const string& reply){
+    if (reply == "RLS NOK\n")                        { cout << "no resources published yet\n"; return; }
+    if (reply == "RLS ERR\n" || reply == "ERR\n")    { printErr();                             return; }
+
+    stringstream ss(reply);
+    string code, status;
+    if (reply.empty() || reply.back() != '\n' ||
+        !(ss >> code >> status) || code != "RLS" || status != "OK"){
+        cout << "unexpected reply: " << reply;
+        return;
+    }
+
+    // Validar a resposta toda antes de imprimir, para não mostrar meia lista
+    vector<string> files;
+    string name;
+    while (ss >> name){
+        if (!validate_filename(name) || files.size() == 50){
+            cout << "unexpected reply: " << reply;
+            return;
+        }
+        files.push_back(name);
+    }
+    if (files.empty()){ cout << "unexpected reply: " << reply; return; }   // OK sem nenhum nome
+
+    cout << files.size() << " file(s) available:\n";
+    for (size_t i = 0; i < files.size(); i++)
+        cout << right << setw(4) << i + 1 << ". " << files[i] << "\n";
 }
 
-static void cmd_list(ClientUDP& ds){ 
-    char buffer[65536];
-    string request = "LST\n";
+static void cmd_list(ClientUDP& ds){
     string reply;
-    int i = 1;
-    if (!ds.sendAndReceive(request, reply)) return;
-    checkResponseLST(string(buffer));
-    stringstream ss(reply);
-    string word;
-    ss >> word >> word;
-    cout << "Available files:\n";
-    while (ss >> word){
-        if (i>=50) return;
-        cout << "File " + to_string(i) + " - " + word << endl;
-        i++;
-    }
+    if (!ds.sendAndReceive("LST\n", reply)) return;
+    checkResponseLST(reply);
 }
 
 // RVR OK [UID Fsize label publication_time availability]* -> tabela legível
@@ -238,7 +273,7 @@ static void checkResponseVRS(const string& reply){
 
 static void cmd_versions(const string& filename, ClientTCP& dsTCP){
     if (!validate_filename(filename)){
-        cout << "Invalid filename (max 24 chars: name of letters, digits, '-' or '_', a '.' and a 3-char extension)\n";
+        cout << INVALID_FILENAME;
         return;
     }
     string reply;
@@ -330,15 +365,15 @@ int main(int argc, char *argv[]){
             if (user.getLIN()){ cout << "please logout before exiting\n"; continue; }
             break;
 
-        }else if (command == "publish"){ //sq é preciso verificar input (label)
+        }else if (command == "publish"){
             if (!(ss >> w1) || !(ss >> w2) || (ss >> extra)){
-                cout << "login: expected 2 arguments\n"; continue;
+                cout << "publish: expected 2 arguments (filename label)\n"; continue;
             }
             cmd_publish(user, w1, w2, *ds);
-            
-        } else if (command == "remove"){ 
+
+        } else if (command == "remove"){
             if (!(ss >> w1) || (ss >> extra)){
-                cout << "login: expected 1 arguments\n"; continue;
+                cout << "remove: expected 1 argument (filename)\n"; continue;
             }
             cmd_remove(user, w1, *ds);
         } else if (command == "list"){
