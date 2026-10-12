@@ -1,6 +1,8 @@
 #ifndef CLIENTUDP_H
 #define CLIENTUDP_H
 
+#include "config.h"
+
 #include <string>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -9,7 +11,7 @@
 class ClientUDP{
     public:
         // Lança std::runtime_error se não conseguir criar o socket ou resolver o DS
-        ClientUDP(const std::string& host, const std::string& port, int timeoutSec = 3);
+        ClientUDP(const std::string& host, const std::string& port, int timeoutSec = UDP_TIMEOUT_SEC);
         ~ClientUDP();
 
         ClientUDP(const ClientUDP&)            = delete;
@@ -18,15 +20,14 @@ class ClientUDP{
         bool send(const std::string& request);
         // Só aceita datagramas vindos do DS. Em timeout devolve false com errno = EAGAIN
         bool receive(std::string& reply);
-        // Envia e espera resposta; em timeout retransmite até MAX_TRIES vezes
+        // Envia e espera resposta; em timeout retransmite até UDP_MAX_TRIES vezes (config.h).
+        // Repetir um pedido é seguro porque o user.cpp alinha o estado local com a
+        // resposta (ex.: RLO NLG -> logout local)
         bool sendAndReceive(const std::string& request, std::string& reply);
 
     private:
         // Chega para a maior resposta UDP (RLS com 50 filenames ~ 1257 bytes)
-        static const int BUFSIZE   = 2048;
-        // O UDP pode perder pacotes: tentativas antes de desistir. Repetir um pedido é seguro
-        // porque o user.cpp alinha o estado local com a resposta (ex.: RLO NLG -> logout local)
-        static const int MAX_TRIES = 3;
+        static const int BUFSIZE = 2048;
 
         // Descarta datagramas atrasados de pedidos anteriores
         void drain();

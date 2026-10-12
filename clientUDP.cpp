@@ -1,4 +1,5 @@
 #include "clientUDP.h"
+#include "log.h"
 
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -6,7 +7,7 @@
 
 #include <cerrno>
 #include <cstring>
-#include <cstdio>
+#include <iostream>
 #include <stdexcept>
 
 using namespace std;
@@ -48,8 +49,10 @@ bool ClientUDP::fromDS(const sockaddr_in& addr) const{
 
 void ClientUDP::drain(){
     char buffer[BUFSIZE];
+    ssize_t n;
     // MSG_DONTWAIT: não bloqueia; para quando já não houver nada na fila
-    while (recv(fd, buffer, sizeof(buffer), MSG_DONTWAIT) > 0){}
+    while ((n = recv(fd, buffer, sizeof(buffer), MSG_DONTWAIT)) > 0)
+        LOG_MSG("UDP late, discarded", string(buffer, n));
 }
 
 
@@ -57,9 +60,12 @@ bool ClientUDP::send(const string& request){
     ssize_t n = sendto(fd, request.c_str(), request.length(), 0,
                        res->ai_addr, res->ai_addrlen);
     if (n == -1){
-        if (errno != EINTR) perror("sendto");
+        int err = errno;               // guardado antes de o cerr o poder alterar
+        if (err != EINTR) cerr << "sendto: " << strerror(err) << "\n";
+        errno = err;
         return false;
     }
+    LOG_MSG("UDP ->", request);
     return true;
 }
 
@@ -71,25 +77,33 @@ bool ClientUDP::receive(string& reply){
         ssize_t n = recvfrom(fd, buffer, sizeof(buffer), 0,
                              reinterpret_cast<sockaddr*>(&addr), &addrlen);
         if (n == -1){
-            // Timeout (EAGAIN) e SIGINT (EINTR) são tratados por quem chamou
-            if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) perror("recvfrom");
+            // Timeout (EAGAIN) e SIGINT (EINTR) são tratados por quem chamou.
+            // O errno é guardado porque escrever no cerr o pode alterar
+            int err = errno;
+            if (err != EAGAIN && err != EWOULDBLOCK && err != EINTR)
+                cerr << "recvfrom: " << strerror(err) << "\n";
+            errno = err;
             return false;
         }
-        if (!fromDS(addr)) continue;    // datagrama de outra origem: ignorar
+        if (!fromDS(addr)){             // datagrama de outra origem: ignorar
+            LOG_MSG("UDP ignored, not from DS", string(buffer, n));
+            continue;
+        }
         reply.assign(buffer, n);
+        LOG_MSG("UDP <-", reply);
         return true;
     }
 }
 
 bool ClientUDP::sendAndReceive(const string& request, string& reply){
     drain();
-    for (int attempt = 1; attempt <= MAX_TRIES; attempt++){
+    for (int attempt = 1; attempt <= UDP_MAX_TRIES; attempt++){
         if (!send(request)) return false;
         if (receive(reply)) return true;
         if (errno != EAGAIN && errno != EWOULDBLOCK) return false;   // erro real ou SIGINT
-        if (attempt < MAX_TRIES)
-            fprintf(stderr, "no reply from DS, retrying (%d/%d)\n", attempt + 1, MAX_TRIES);
+        if (attempt < UDP_MAX_TRIES)
+            cerr << "no reply from DS, retrying (" << attempt + 1 << "/" << UDP_MAX_TRIES << ")\n";
     }
-    fprintf(stderr, "DS did not reply after %d attempts\n", MAX_TRIES);
+    cerr << "DS did not reply after " << UDP_MAX_TRIES << " attempts\n";
     return false;
 }

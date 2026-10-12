@@ -1,5 +1,6 @@
 #include "clientUDP.h"
 #include "clientTCP.h"
+#include "config.h"
 #include "validation.h"
 
 #include <sstream>
@@ -12,9 +13,6 @@
 #include <cstdlib>
 #include <csignal>
 #include <sys/stat.h>
-
-#define DEF_DSPORT "59000"
-#define DEF_DSIP "193.136.138.142"
 
 using namespace std;
 
@@ -298,31 +296,31 @@ int main(int argc, char *argv[]){
     for (int i = 1; i < argc; i++){
         string arg = argv[i];
         if (arg == "-m"){
-            if (i + 1 >= argc){ cout << "Missing value for -m\n"; exit(1); }
+            if (i + 1 >= argc){ cerr << "Missing value for -m\n"; exit(1); }
             peerport = argv[++i];
             hasPeerport = true;
         }else if (arg == "-n"){
-            if (i + 1 >= argc){ cout << "Missing value for -n\n"; exit(1); }
+            if (i + 1 >= argc){ cerr << "Missing value for -n\n"; exit(1); }
             dsip = argv[++i];
         }else if (arg == "-p"){
-            if (i + 1 >= argc){ cout << "Missing value for -p\n"; exit(1); }
+            if (i + 1 >= argc){ cerr << "Missing value for -p\n"; exit(1); }
             dsport = argv[++i];
         }else{
-            cout << "Unknown argument: " << arg << "\n";
-            cout << "Usage: " << argv[0] << " -m peerport [-n DSIP] [-p DSport]\n";
+            cerr << "Unknown argument: " << arg << "\n";
+            cerr << "Usage: " << argv[0] << " -m peerport [-n DSIP] [-p DSport]\n";
             exit(1);
         }
     }
     if (!hasPeerport){
-        cout << "Usage: " << argv[0] << " -m peerport [-n DSIP] [-p DSport]\n";
+        cerr << "Usage: " << argv[0] << " -m peerport [-n DSIP] [-p DSport]\n";
         exit(1);
     }
     if (!validate_port(peerport)){
-        cout << "Invalid peerport '" << peerport << "' (must be an integer from 1 to 65535)\n";
+        cerr << "Invalid peerport '" << peerport << "' (must be an integer from 1 to 65535)\n";
         exit(1);
     }
     if (!validate_port(dsport)){
-        cout << "Invalid DSport '" << dsport << "' (must be an integer from 1 to 65535)\n";
+        cerr << "Invalid DSport '" << dsport << "' (must be an integer from 1 to 65535)\n";
         exit(1);
     }
 
@@ -333,7 +331,7 @@ int main(int argc, char *argv[]){
         ds.reset(new ClientUDP(dsip, dsport));
         dsTCP.reset(new ClientTCP(dsip, dsport));
     }catch (const exception& e){
-        cout << e.what() << "\n";
+        cerr << e.what() << "\n";
         exit(1);
     }
 
