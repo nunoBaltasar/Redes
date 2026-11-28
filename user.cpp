@@ -9,10 +9,12 @@
 #include <vector>
 #include <memory>
 #include <stdexcept>
+#include <fstream> 
 
 #include <cstdlib>
 #include <csignal>
 #include <sys/stat.h>
+#include <thread>
 
 using namespace std;
 
@@ -280,6 +282,137 @@ static void cmd_versions(const string& filename, ClientTCP& dsTCP){
 }
 
 
+static void checkResponseWHR(const string& reply, string& peerIP, string& peerTCPport){
+    if (reply == "RWH NOK\n") {cout << "error" <<endl;}
+
+    string buffer;
+    stringstream ss(reply);
+    ss >> buffer >> buffer >> peerIP >> peerTCPport;
+    cout << "IP: " + peerIP << endl;
+    cout << "Port: " + peerTCPport << endl;
+
+}
+
+static void cmd_where(const string& filename,  ClientTCP& dsTCP, ClientUDP& ds, string& peerIP, string& peerTCPport){
+    if (!validate_filename(filename)){
+        cout << INVALID_FILENAME;
+        return;
+    }
+    string reply;
+    if (!dsTCP.request("VRS " + filename + '\n', reply)) return;   // o erro já foi mostrado
+
+    if (reply == "RVR NOK\n")                         { cout << "no peers available for this file\n"; return; }
+    if (reply == "RVR ERR\n" || reply == "ERR\n")    { printErr();                                    return; }
+
+    stringstream ss(reply);
+    string code, status;
+    if (!(ss >> code >> status) || code != "RVR" || status != "OK"){
+        cout << "unexpected reply: " << reply;
+        return;
+    }
+
+    // Validar a resposta toda antes de imprimir, para não mostrar meia tabela
+    struct Version{ string uid, fsize, label, time, avail; };
+    Version v;
+    while (ss >> v.uid){
+        if (!(ss >> v.fsize >> v.label >> v.time >> v.avail) ||
+            (v.avail != "AVL" && v.avail != "NAV")){
+            cout << "unexpected reply: " << reply;
+            return;
+        }
+        if (v.avail == "AVL"){
+            break;
+        }
+    }
+    if (v.uid == ""){ cout << "no peers available for this file\n"; return; }
+    
+
+    if (!ds.sendAndReceive("WHR " + filename + " " + v.uid + '\n', reply)) return;
+
+    checkResponseWHR(reply, peerIP, peerTCPport);
+
+}
+
+static void checkResponseGET(const string& reply, const string& filename){
+    if (reply == "RVR NOK\n")                         { cout << "no files available\n"; return; }
+    stringstream ss(reply);
+    string code, status;
+    if (!(ss >> code >> status) || code != "RVR" || status != "OK"){
+        cout << "unexpected reply: " << reply;
+        return;
+    }
+    int fSize;
+    if (!(ss >> fSize)){
+        cout << "unexpected reply: " << reply;
+        return;
+    }
+    string fData;
+    ofstream outfile(filename);
+    while(1){
+        if (!(ss >> fData)){
+            cout << "unexpected reply: " << reply;
+            break;
+        }
+        outfile << fData;
+    }
+    outfile << endl;
+    outfile.close();
+
+}
+
+static void cmd_get(const string& filename, ClientTCP& dsTCP){
+    if (!validate_filename(filename)){
+        cout << INVALID_FILENAME;
+        return;
+    }
+    string reply;
+    if (!dsTCP.request("GET " + filename + '\n', reply)) return;   // o erro já foi mostrado
+    checkResponseGET(reply, filename);
+}
+
+void tcpPeerServer(const string& peerPort){
+    
+    cout << "ola da thread;"<<endl;
+    int fd, newfd;
+    char buffer[128];
+    ssize_t n;
+    socklen_t addrlen;
+    sockaddr_in addr{};
+    addrinfo hints{};
+    addrinfo* res = nullptr;
+    hints.ai_family   = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd == -1) exit(1);
+    int errcode = getaddrinfo(NULL, peerPort.c_str(), &hints, &res);
+    if ((errcode) != 0) exit(1);
+    n = bind(fd, res->ai_addr, res->ai_addrlen);
+    if (n==-1) exit(1);
+    if (listen(fd, 5) == -1) exit(1);
+    while(1){
+        if (stopped){ 
+            cout << "\nInterrupted.\n";
+            break;
+        }
+        addrlen = sizeof(addr);
+        if ((newfd = accept(fd, (struct sockaddr*) &addr, &addrlen)) == -1) exit(1);
+        // posivelmente criar thread apos accept, para ter concorrencia entre users;
+        n = read(newfd, buffer, 128);
+        if (n==-1) exit(1);
+        write(1, "received: ", 10); write(1, buffer, n);
+        n = write(newfd, buffer, n);
+        if (n==-1) exit(1);
+        close(newfd);
+    }
+
+    freeaddrinfo(res);
+    close(fd);
+
+    return;
+}
+
+
+
 int main(int argc, char *argv[]){
     string peerport;
     string dsip   = DEF_DSIP;
@@ -338,6 +471,9 @@ int main(int argc, char *argv[]){
     string input, command;
     User user{};
 
+    string peerIP, peerTCPport;
+
+    thread t(tcpPeerServer, peerport);
 
     while (!stopped && getline(cin, input)){
         stringstream ss(input);
@@ -383,13 +519,36 @@ int main(int argc, char *argv[]){
                 cout << "versions: expected 1 argument (filename)\n"; continue;
             }
             cmd_versions(w1, *dsTCP);
-
+        }else if(command  == "where"){
+            if (!(ss >> w1) ||  (ss >> extra)){
+                cout << "versions: expected 1 arguments (filename)\n"; continue;
+            }
+            cmd_where(w1, *dsTCP, *ds, peerIP, peerTCPport);
+        }else if (command == "get"){ 
+            if (!(ss >> w1) || (ss >> extra)){
+                cout << "versions: expected 1 argument (filename)\n"; continue;
+            }
+            if (peerIP == "" || peerTCPport == ""){
+                cout << "no ip or port provided." << endl;
+                continue;
+            }
+            unique_ptr<ClientTCP> dsPeer;
+            try{
+                dsPeer.reset(new ClientTCP(peerIP, peerTCPport));
+            }catch (const exception& e){
+                cerr << e.what() << "\n";
+                exit(1);
+            }
+            cmd_get(w1, *dsTCP);
         }else{
             cout << "unknown command '" << command << "'\n";
         }
     }
 
-    if (stopped) cout << "\nInterrupted.\n";
-
+    if (stopped){ 
+        t.join();
+        cout << "\nInterrupted.\n";
+    }
+    t.join();
     return 0;
 }
