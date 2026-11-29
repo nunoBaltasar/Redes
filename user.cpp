@@ -283,13 +283,17 @@ static void cmd_versions(const string& filename, ClientTCP& dsTCP){
 
 
 static void checkResponseWHR(const string& reply, string& peerIP, string& peerTCPport){
-    if (reply == "RWH NOK\n") {cout << "error" <<endl;}
+    if (reply == "RWH NOK\n") {
+        cout << "Publication or active session unavailable" <<endl;
+        peerIP = "";
+        peerTCPport = "";
+        return;
+    }
 
     string buffer;
     stringstream ss(reply);
     ss >> buffer >> buffer >> peerIP >> peerTCPport;
-    cout << "IP: " + peerIP << endl;
-    cout << "Port: " + peerTCPport << endl;
+    cout << "The requested file has an online user with IP: " + peerIP + " and port: " + peerTCPport << endl;
 
 }
 
@@ -371,10 +375,8 @@ static void cmd_get(const string& filename, ClientTCP& dsTCP){
 }
 
 void tcpPeerServer(const string& peerPort){
-    
-    cout << "ola da thread;"<<endl;
     int fd, newfd;
-    char buffer[128];
+    string buffer;
     ssize_t n;
     socklen_t addrlen;
     sockaddr_in addr{};
@@ -389,20 +391,54 @@ void tcpPeerServer(const string& peerPort){
     n = bind(fd, res->ai_addr, res->ai_addrlen);
     if (n==-1) exit(1);
     if (listen(fd, 5) == -1) exit(1);
-    while(1){
-        if (stopped){ 
-            cout << "\nInterrupted.\n";
-            break;
-        }
+
+    fd_set rdfs;
+    string status, filename;
+    while(!stopped){
+
         addrlen = sizeof(addr);
         if ((newfd = accept(fd, (struct sockaddr*) &addr, &addrlen)) == -1) exit(1);
-        // posivelmente criar thread apos accept, para ter concorrencia entre users;
-        n = read(newfd, buffer, 128);
+        n = read(newfd, &buffer, 128);
         if (n==-1) exit(1);
-        write(1, "received: ", 10); write(1, buffer, n);
-        n = write(newfd, buffer, n);
-        if (n==-1) exit(1);
+        stringstream ss(buffer);
+        ss >>  status >> filename;
+        if (status == "GET"){
+
+            struct stat st;
+            if (stat(filename.c_str(), &st) == -1){
+                write(1, "RGT ERR\n", 8);
+                close(newfd);
+                continue;
+            }
+            if (!S_ISREG(st.st_mode)){
+                write(1, "RGT ERR\n", 8);
+                close(newfd);
+                continue;
+            }
+            off_t file_size = st.st_size;
+            FILE *file = fopen(filename.c_str(), "r");
+            if (file == NULL) {
+                write(1, "RGT ERR\n", 8);
+                close(newfd);
+                continue;
+            }
+            string fData;
+            fread(&buffer, 1, file_size, file);
+            n = write(newfd, buffer.c_str(), n);
+            if (n==-1) {
+                exit(1);
+                close(newfd);
+                continue;            
+            }
+
+        }else{
+            buffer = "RGT NOK\n";
+            size_t len = buffer.length();
+            write(1, buffer.c_str(), len);
+        }
+        
         close(newfd);
+
     }
 
     freeaddrinfo(res);
@@ -473,7 +509,7 @@ int main(int argc, char *argv[]){
 
     string peerIP, peerTCPport;
 
-    thread t(tcpPeerServer, peerport);
+    //thread t(tcpPeerServer, peerport);
 
     while (!stopped && getline(cin, input)){
         stringstream ss(input);
@@ -546,9 +582,9 @@ int main(int argc, char *argv[]){
     }
 
     if (stopped){ 
-        t.join();
+        //t.join();
         cout << "\nInterrupted.\n";
     }
-    t.join();
+    //t.join();
     return 0;
 }
