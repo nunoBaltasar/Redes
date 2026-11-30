@@ -11,13 +11,17 @@
 #include <memory>
 #include <stdexcept>
 
+#include <cerrno>
 #include <cstdlib>
 #include <csignal>
-#include <thread>
+#include <cstring>
+#include <sys/wait.h>
+#include <unistd.h>
 
 using namespace std;
 
-// Flag do Ctrl+C. Não é static porque o servidor de peers (peer_server.cpp) também a lê
+// Flag do Ctrl+C (e, no processo filho, também do SIGTERM). Não é static porque o
+// servidor de peers (peer_server.cpp) também a lê
 volatile sig_atomic_t stopped = 0;
 
 static void signalHandler(int sig){
@@ -69,6 +73,22 @@ int main(int argc, char *argv[]){
         exit(1);
     }
 
+    // Servidor de peers num processo filho: atende os GET de outros users enquanto
+    // este processo (o pai) trata dos comandos. Os dois correm ao mesmo tempo.
+    cout.flush();                         // o filho não herda texto por escrever (sairia duplicado)
+    cerr.flush();
+    pid_t serverPid = fork();
+    if (serverPid == -1){
+        cerr << "fork: " << strerror(errno) << "\n";
+        exit(1);
+    }
+    if (serverPid == 0){                  // ---- processo FILHO ----
+        sigaction(SIGTERM, &sa, nullptr); // o pai termina-o com SIGTERM: sai do ciclo de forma limpa
+        tcpPeerServer(peerport);
+        _exit(0);                         // _exit: não corre destrutores nem esvazia buffers do pai
+    }
+                                          // ---- processo PAI: continua ----
+
     // Nenhum dos dois liga ao DS aqui: o TCP só liga dentro de cada pedido
     unique_ptr<ClientUDP> ds;
     unique_ptr<ClientTCP> dsTCP;
@@ -84,8 +104,6 @@ int main(int argc, char *argv[]){
     User user{};
 
     string peerIP, peerTCPport;
-
-    //thread t(tcpPeerServer, peerport);
 
     while (!stopped && getline(cin, input)){
         stringstream ss(input);
@@ -157,10 +175,12 @@ int main(int argc, char *argv[]){
         }
     }
 
-    if (stopped){ 
-        //t.join();
+    if (stopped){
         cout << "\nInterrupted.\n";
     }
-    //t.join();
+
+    // Termina o servidor de peers e espera por ele (não deixa processos órfãos nem zombies)
+    kill(serverPid, SIGTERM);
+    while (waitpid(serverPid, nullptr, 0) == -1 && errno == EINTR){}
     return 0;
 }

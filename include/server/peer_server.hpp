@@ -3,8 +3,9 @@
 
 #include <string>
 
-// Servidor TCP de peers, versão inicial (esqueleto): ainda não é arrancado pelo main.
-// É reescrito como processo filho, com uma thread por ligação, no commit do servidor
+// Servidor TCP de peers: escuta na porta do -m e responde a "GET filename".
+// Corre no processo filho criado pelo main (fork) e atende um peer de cada vez.
+// Só volta quando o processo receber SIGINT/SIGTERM, ou se não conseguir escutar na porta
 void tcpPeerServer(const std::string& peerPort);
 
 #endif
