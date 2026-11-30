@@ -1,0 +1,166 @@
+#include "client/client_tcp.hpp"
+#include "client/client_udp.hpp"
+#include "client/commands.hpp"
+#include "client/session.hpp"
+#include "common/config.hpp"
+#include "common/validation.hpp"
+#include "server/peer_server.hpp"
+
+#include <sstream>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+
+#include <cstdlib>
+#include <csignal>
+#include <thread>
+
+using namespace std;
+
+// Flag do Ctrl+C. Não é static porque o servidor de peers (peer_server.cpp) também a lê
+volatile sig_atomic_t stopped = 0;
+
+static void signalHandler(int sig){
+    (void)sig;
+    stopped = 1;
+}
+
+int main(int argc, char *argv[]){
+    string peerport;
+    string dsip   = DEF_DSIP;
+    string dsport = DEF_DSPORT;
+    bool hasPeerport = false;
+
+    struct sigaction sa{};
+    sigemptyset(&sa.sa_mask);
+    sa.sa_handler = signalHandler;
+    sa.sa_flags   = 0;
+    sigaction(SIGINT, &sa, nullptr);
+    signal(SIGPIPE, SIG_IGN);
+
+    for (int i = 1; i < argc; i++){
+        string arg = argv[i];
+        if (arg == "-m"){
+            if (i + 1 >= argc){ cerr << "Missing value for -m\n"; exit(1); }
+            peerport = argv[++i];
+            hasPeerport = true;
+        }else if (arg == "-n"){
+            if (i + 1 >= argc){ cerr << "Missing value for -n\n"; exit(1); }
+            dsip = argv[++i];
+        }else if (arg == "-p"){
+            if (i + 1 >= argc){ cerr << "Missing value for -p\n"; exit(1); }
+            dsport = argv[++i];
+        }else{
+            cerr << "Unknown argument: " << arg << "\n";
+            cerr << "Usage: " << argv[0] << " -m peerport [-n DSIP] [-p DSport]\n";
+            exit(1);
+        }
+    }
+    if (!hasPeerport){
+        cerr << "Usage: " << argv[0] << " -m peerport [-n DSIP] [-p DSport]\n";
+        exit(1);
+    }
+    if (!validate_port(peerport)){
+        cerr << "Invalid peerport '" << peerport << "' (must be an integer from 1 to 65535)\n";
+        exit(1);
+    }
+    if (!validate_port(dsport)){
+        cerr << "Invalid DSport '" << dsport << "' (must be an integer from 1 to 65535)\n";
+        exit(1);
+    }
+
+    // Nenhum dos dois liga ao DS aqui: o TCP só liga dentro de cada pedido
+    unique_ptr<ClientUDP> ds;
+    unique_ptr<ClientTCP> dsTCP;
+    try{
+        ds.reset(new ClientUDP(dsip, dsport));
+        dsTCP.reset(new ClientTCP(dsip, dsport));
+    }catch (const exception& e){
+        cerr << e.what() << "\n";
+        exit(1);
+    }
+
+    string input, command;
+    User user{};
+
+    string peerIP, peerTCPport;
+
+    //thread t(tcpPeerServer, peerport);
+
+    while (!stopped && getline(cin, input)){
+        stringstream ss(input);
+        if (!(ss >> command)) continue;
+        string w1, w2, extra;
+
+        if (command == "login"){
+            if (!(ss >> w1) || !(ss >> w2) || (ss >> extra)){
+                cout << "login: expected 2 arguments (UID password)\n"; continue;
+            }
+            cmd_login(w1, w2, peerport, user, *ds);
+
+        }else if (command == "logout"){
+            if (ss >> extra){ cout << "logout: takes no arguments\n"; continue; }
+            cmd_logout(user, *ds);
+
+        }else if (command == "unregister"){
+            if (ss >> extra){ cout << "unregister: takes no arguments\n"; continue; }
+            cmd_unregister(user, *ds);
+
+        }else if (command == "exit"){
+            if (ss >> extra){ cout << "exit: takes no arguments\n"; continue; }
+            if (user.getLIN()){ cout << "please logout before exiting\n"; continue; }
+            break;
+
+        }else if (command == "publish"){
+            if (!(ss >> w1) || !(ss >> w2) || (ss >> extra)){
+                cout << "publish: expected 2 arguments (filename label)\n"; continue;
+            }
+            cmd_publish(user, w1, w2, *ds);
+
+        } else if (command == "remove"){
+            if (!(ss >> w1) || (ss >> extra)){
+                cout << "remove: expected 1 argument (filename)\n"; continue;
+            }
+            cmd_remove(user, w1, *ds);
+        } else if (command == "list"){
+            if (ss >> extra){ cout << "list: takes no arguments\n"; continue; }
+            cmd_list(*ds);
+
+        } else if (command == "versions"){
+            if (!(ss >> w1) || (ss >> extra)){
+                cout << "versions: expected 1 argument (filename)\n"; continue;
+            }
+            cmd_versions(w1, *dsTCP);
+        }else if(command  == "where"){
+            if (!(ss >> w1) ||  (ss >> extra)){
+                cout << "versions: expected 1 arguments (filename)\n"; continue;
+            }
+            cmd_where(w1, *dsTCP, *ds, peerIP, peerTCPport);
+        }else if (command == "get"){ 
+            if (!(ss >> w1) || (ss >> extra)){
+                cout << "versions: expected 1 argument (filename)\n"; continue;
+            }
+            if (peerIP == "" || peerTCPport == ""){
+                cout << "no ip or port provided." << endl;
+                continue;
+            }
+            unique_ptr<ClientTCP> dsPeer;
+            try{
+                dsPeer.reset(new ClientTCP(peerIP, peerTCPport));
+            }catch (const exception& e){
+                cerr << e.what() << "\n";
+                exit(1);
+            }
+            cmd_get(w1, *dsTCP);
+        }else{
+            cout << "unknown command '" << command << "'\n";
+        }
+    }
+
+    if (stopped){ 
+        //t.join();
+        cout << "\nInterrupted.\n";
+    }
+    //t.join();
+    return 0;
+}

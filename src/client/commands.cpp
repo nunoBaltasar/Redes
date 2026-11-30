@@ -1,63 +1,15 @@
-#include "clientUDP.h"
-#include "clientTCP.h"
-#include "config.h"
-#include "validation.h"
+#include "client/commands.hpp"
+#include "common/validation.hpp"
 
-#include <sstream>
-#include <iostream>
-#include <iomanip>
-#include <vector>
-#include <memory>
-#include <stdexcept>
-#include <fstream> 
-
-#include <cstdlib>
-#include <csignal>
 #include <sys/stat.h>
-#include <thread>
+
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <vector>
 
 using namespace std;
-
-static volatile sig_atomic_t stopped = 0;
-
-static void signalHandler(int sig){
-    (void)sig;
-    stopped = 1;
-}
-
-class User{
-    private:
-        string pw;
-        string uid;
-        int isLIN;
-    public:
-        User(){
-            this->pw    = "\0";
-            this->uid   = "\0";
-            this->isLIN = 0;
-        }
-        void setPW(string pw){
-            this->pw = pw;
-        }
-        void setUID(string uid){
-            this->uid = uid;
-        }
-        void setLIN(){
-            this->isLIN = 1;
-        }
-        void setLOUT(){
-            this->isLIN = 0;
-        }
-        string getPW(){
-            return this->pw;
-        }
-        string getUID(){
-            return this->uid;
-        }
-        int getLIN(){
-            return this->isLIN;
-        }
-};
 
 // Mensagens de validação local partilhadas por vários comandos
 static const char* INVALID_FILENAME =
@@ -118,7 +70,7 @@ static void checkResponseREM(const string& reply){
     else                           { cout << "unexpected reply: " << reply; }
 }
 
-static void cmd_login(const string& uid, const string& pw, const string& peerport,
+void cmd_login(const string& uid, const string& pw, const string& peerport,
                       User& user, ClientUDP& ds){
     if (user.getLIN()){
         cout << "Already logged in as " << user.getUID() << "\n";
@@ -139,7 +91,7 @@ static void cmd_login(const string& uid, const string& pw, const string& peerpor
     checkResponseLogin(reply, user, uid, pw);
 }
 
-static void cmd_logout(User& user, ClientUDP& ds){
+void cmd_logout(User& user, ClientUDP& ds){
     if (!user.getLIN()){ cout << "No user is currently logged in\n"; return; }
 
     string reply;
@@ -148,7 +100,7 @@ static void cmd_logout(User& user, ClientUDP& ds){
     checkResponseLOU(reply, user);
 }
 
-static void cmd_unregister(User& user, ClientUDP& ds){
+void cmd_unregister(User& user, ClientUDP& ds){
     if (!user.getLIN()){ cout << "No user is currently logged in\n"; return; }
 
     string reply;
@@ -157,7 +109,7 @@ static void cmd_unregister(User& user, ClientUDP& ds){
     checkResponseUNR(reply, user);
 }
 
-static void cmd_publish(User& user, const string& filename, const string& label, 
+void cmd_publish(User& user, const string& filename, const string& label, 
                         ClientUDP& ds){
     if (!user.getLIN()){
         cout << "User not logged in\n";
@@ -189,7 +141,7 @@ static void cmd_publish(User& user, const string& filename, const string& label,
     checkResponsePUB(reply);
 }
 
-static void cmd_remove(User& user, const string& filename, ClientUDP& ds){
+void cmd_remove(User& user, const string& filename, ClientUDP& ds){
     if (!user.getLIN()){
         cout << "User not logged in\n";
         return;
@@ -232,7 +184,7 @@ static void checkResponseLST(const string& reply){
         cout << right << setw(4) << i + 1 << ". " << files[i] << "\n";
 }
 
-static void cmd_list(ClientUDP& ds){
+void cmd_list(ClientUDP& ds){
     string reply;
     if (!ds.sendAndReceive("LST\n", reply)) return;
     checkResponseLST(reply);
@@ -271,7 +223,7 @@ static void checkResponseVRS(const string& reply){
                      << setw(17) << ver.time << (ver.avail == "AVL" ? "online" : "offline") << "\n";
 }
 
-static void cmd_versions(const string& filename, ClientTCP& dsTCP){
+void cmd_versions(const string& filename, ClientTCP& dsTCP){
     if (!validate_filename(filename)){
         cout << INVALID_FILENAME;
         return;
@@ -297,7 +249,7 @@ static void checkResponseWHR(const string& reply, string& peerIP, string& peerTC
 
 }
 
-static void cmd_where(const string& filename,  ClientTCP& dsTCP, ClientUDP& ds, string& peerIP, string& peerTCPport){
+void cmd_where(const string& filename,  ClientTCP& dsTCP, ClientUDP& ds, string& peerIP, string& peerTCPport){
     if (!validate_filename(filename)){
         cout << INVALID_FILENAME;
         return;
@@ -364,7 +316,7 @@ static void checkResponseGET(const string& reply, const string& filename){
 
 }
 
-static void cmd_get(const string& filename, ClientTCP& dsTCP){
+void cmd_get(const string& filename, ClientTCP& dsTCP){
     if (!validate_filename(filename)){
         cout << INVALID_FILENAME;
         return;
@@ -372,219 +324,4 @@ static void cmd_get(const string& filename, ClientTCP& dsTCP){
     string reply;
     if (!dsTCP.request("GET " + filename + '\n', reply)) return;   // o erro já foi mostrado
     checkResponseGET(reply, filename);
-}
-
-void tcpPeerServer(const string& peerPort){
-    int fd, newfd;
-    string buffer;
-    ssize_t n;
-    socklen_t addrlen;
-    sockaddr_in addr{};
-    addrinfo hints{};
-    addrinfo* res = nullptr;
-    hints.ai_family   = AF_INET;
-    hints.ai_socktype = SOCK_STREAM;
-    fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd == -1) exit(1);
-    int errcode = getaddrinfo(NULL, peerPort.c_str(), &hints, &res);
-    if ((errcode) != 0) exit(1);
-    n = bind(fd, res->ai_addr, res->ai_addrlen);
-    if (n==-1) exit(1);
-    if (listen(fd, 5) == -1) exit(1);
-
-    fd_set rdfs;
-    string status, filename;
-    while(!stopped){
-
-        addrlen = sizeof(addr);
-        if ((newfd = accept(fd, (struct sockaddr*) &addr, &addrlen)) == -1) exit(1);
-        n = read(newfd, &buffer, 128);
-        if (n==-1) exit(1);
-        stringstream ss(buffer);
-        ss >>  status >> filename;
-        if (status == "GET"){
-
-            struct stat st;
-            if (stat(filename.c_str(), &st) == -1){
-                write(1, "RGT ERR\n", 8);
-                close(newfd);
-                continue;
-            }
-            if (!S_ISREG(st.st_mode)){
-                write(1, "RGT ERR\n", 8);
-                close(newfd);
-                continue;
-            }
-            off_t file_size = st.st_size;
-            FILE *file = fopen(filename.c_str(), "r");
-            if (file == NULL) {
-                write(1, "RGT ERR\n", 8);
-                close(newfd);
-                continue;
-            }
-            string fData;
-            fread(&buffer, 1, file_size, file);
-            n = write(newfd, buffer.c_str(), n);
-            if (n==-1) {
-                exit(1);
-                close(newfd);
-                continue;            
-            }
-
-        }else{
-            buffer = "RGT NOK\n";
-            size_t len = buffer.length();
-            write(1, buffer.c_str(), len);
-        }
-        
-        close(newfd);
-
-    }
-
-    freeaddrinfo(res);
-    close(fd);
-
-    return;
-}
-
-
-
-int main(int argc, char *argv[]){
-    string peerport;
-    string dsip   = DEF_DSIP;
-    string dsport = DEF_DSPORT;
-    bool hasPeerport = false;
-
-    struct sigaction sa{};
-    sigemptyset(&sa.sa_mask);
-    sa.sa_handler = signalHandler;
-    sa.sa_flags   = 0;
-    sigaction(SIGINT, &sa, nullptr);
-    signal(SIGPIPE, SIG_IGN);
-
-    for (int i = 1; i < argc; i++){
-        string arg = argv[i];
-        if (arg == "-m"){
-            if (i + 1 >= argc){ cerr << "Missing value for -m\n"; exit(1); }
-            peerport = argv[++i];
-            hasPeerport = true;
-        }else if (arg == "-n"){
-            if (i + 1 >= argc){ cerr << "Missing value for -n\n"; exit(1); }
-            dsip = argv[++i];
-        }else if (arg == "-p"){
-            if (i + 1 >= argc){ cerr << "Missing value for -p\n"; exit(1); }
-            dsport = argv[++i];
-        }else{
-            cerr << "Unknown argument: " << arg << "\n";
-            cerr << "Usage: " << argv[0] << " -m peerport [-n DSIP] [-p DSport]\n";
-            exit(1);
-        }
-    }
-    if (!hasPeerport){
-        cerr << "Usage: " << argv[0] << " -m peerport [-n DSIP] [-p DSport]\n";
-        exit(1);
-    }
-    if (!validate_port(peerport)){
-        cerr << "Invalid peerport '" << peerport << "' (must be an integer from 1 to 65535)\n";
-        exit(1);
-    }
-    if (!validate_port(dsport)){
-        cerr << "Invalid DSport '" << dsport << "' (must be an integer from 1 to 65535)\n";
-        exit(1);
-    }
-
-    // Nenhum dos dois liga ao DS aqui: o TCP só liga dentro de cada pedido
-    unique_ptr<ClientUDP> ds;
-    unique_ptr<ClientTCP> dsTCP;
-    try{
-        ds.reset(new ClientUDP(dsip, dsport));
-        dsTCP.reset(new ClientTCP(dsip, dsport));
-    }catch (const exception& e){
-        cerr << e.what() << "\n";
-        exit(1);
-    }
-
-    string input, command;
-    User user{};
-
-    string peerIP, peerTCPport;
-
-    //thread t(tcpPeerServer, peerport);
-
-    while (!stopped && getline(cin, input)){
-        stringstream ss(input);
-        if (!(ss >> command)) continue;
-        string w1, w2, extra;
-
-        if (command == "login"){
-            if (!(ss >> w1) || !(ss >> w2) || (ss >> extra)){
-                cout << "login: expected 2 arguments (UID password)\n"; continue;
-            }
-            cmd_login(w1, w2, peerport, user, *ds);
-
-        }else if (command == "logout"){
-            if (ss >> extra){ cout << "logout: takes no arguments\n"; continue; }
-            cmd_logout(user, *ds);
-
-        }else if (command == "unregister"){
-            if (ss >> extra){ cout << "unregister: takes no arguments\n"; continue; }
-            cmd_unregister(user, *ds);
-
-        }else if (command == "exit"){
-            if (ss >> extra){ cout << "exit: takes no arguments\n"; continue; }
-            if (user.getLIN()){ cout << "please logout before exiting\n"; continue; }
-            break;
-
-        }else if (command == "publish"){
-            if (!(ss >> w1) || !(ss >> w2) || (ss >> extra)){
-                cout << "publish: expected 2 arguments (filename label)\n"; continue;
-            }
-            cmd_publish(user, w1, w2, *ds);
-
-        } else if (command == "remove"){
-            if (!(ss >> w1) || (ss >> extra)){
-                cout << "remove: expected 1 argument (filename)\n"; continue;
-            }
-            cmd_remove(user, w1, *ds);
-        } else if (command == "list"){
-            if (ss >> extra){ cout << "list: takes no arguments\n"; continue; }
-            cmd_list(*ds);
-
-        } else if (command == "versions"){
-            if (!(ss >> w1) || (ss >> extra)){
-                cout << "versions: expected 1 argument (filename)\n"; continue;
-            }
-            cmd_versions(w1, *dsTCP);
-        }else if(command  == "where"){
-            if (!(ss >> w1) ||  (ss >> extra)){
-                cout << "versions: expected 1 arguments (filename)\n"; continue;
-            }
-            cmd_where(w1, *dsTCP, *ds, peerIP, peerTCPport);
-        }else if (command == "get"){ 
-            if (!(ss >> w1) || (ss >> extra)){
-                cout << "versions: expected 1 argument (filename)\n"; continue;
-            }
-            if (peerIP == "" || peerTCPport == ""){
-                cout << "no ip or port provided." << endl;
-                continue;
-            }
-            unique_ptr<ClientTCP> dsPeer;
-            try{
-                dsPeer.reset(new ClientTCP(peerIP, peerTCPport));
-            }catch (const exception& e){
-                cerr << e.what() << "\n";
-                exit(1);
-            }
-            cmd_get(w1, *dsTCP);
-        }else{
-            cout << "unknown command '" << command << "'\n";
-        }
-    }
-
-    if (stopped){ 
-        //t.join();
-        cout << "\nInterrupted.\n";
-    }
-    //t.join();
-    return 0;
 }

@@ -1,7 +1,7 @@
-#ifndef CLIENTUDP_H
-#define CLIENTUDP_H
+#ifndef CLIENT_UDP_HPP
+#define CLIENT_UDP_HPP
 
-#include "config.h"
+#include "common/config.hpp"
 
 #include <string>
 #include <netdb.h>

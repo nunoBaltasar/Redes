@@ -1,5 +1,5 @@
-#include "clientUDP.h"
-#include "log.h"
+#include "client/client_udp.hpp"
+#include "common/log.hpp"
 
 #include <sys/socket.h>
 #include <netinet/in.h>

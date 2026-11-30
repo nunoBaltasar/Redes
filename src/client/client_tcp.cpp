@@ -1,5 +1,5 @@
-#include "clientTCP.h"
-#include "log.h"
+#include "client/client_tcp.hpp"
+#include "common/log.hpp"
 
 #include <sys/socket.h>
 #include <netinet/in.h>

@@ -1,5 +1,5 @@
-#ifndef LOG_H
-#define LOG_H
+#ifndef LOG_HPP
+#define LOG_HPP
 
 // Modo verbose: mostra em stderr cada mensagem trocada com o DS.
 // Só para desenvolvimento: ativa-se com `make VERBOSE=1`. O `make` normal
