@@ -81,10 +81,12 @@ bool ClientTCP::attempt(const string& msg, string& reply, bool& retry){
         return false;
     }
 
-    // write pode escrever menos do que o pedido: repetir até enviar tudo
+    // send pode escrever menos do que o pedido: repetir até enviar tudo.
+    // MSG_NOSIGNAL: escrever numa ligação que o DS já fechou não gera o sinal SIGPIPE
+    // (que mataria o programa); o send devolve -1 com errno = EPIPE, tratado como erro de rede
     size_t sent = 0;
     while (sent < msg.length()){
-        ssize_t n = write(sock.fd, msg.c_str() + sent, msg.length() - sent);
+        ssize_t n = send(sock.fd, msg.c_str() + sent, msg.length() - sent, MSG_NOSIGNAL);
         if (n == -1){ retry = sysError("write"); return false; }
         sent += n;
     }
