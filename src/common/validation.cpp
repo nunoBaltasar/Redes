@@ -1,4 +1,7 @@
 #include "common/validation.hpp"
+#include "common/config.hpp"
+
+#include <arpa/inet.h>
 
 #include <algorithm>
 #include <cctype>
@@ -47,5 +50,19 @@ bool validate_label(const string& label){
 }
 
 bool validate_fsize(long long fsize){
-    return fsize >= 0 && fsize <= 10000000;
+    return fsize >= 0 && fsize <= MAX_FSIZE;
+}
+
+bool parse_fsize(string text, long long& size){
+    // O texto vem da rede: confirmar que são só dígitos, e no máximo 8 (enunciado),
+    // ANTES de converter. Assim um número gigante nunca chega ao atoll (overflow)
+    if (text.empty() || text.length() > 8 || !allOf(text, isDigit)) return false;
+    size = atoll(text.c_str());
+    return validate_fsize(size);
+}
+
+bool validate_ipv4(string ip){
+    // inet_pton converte "a.b.c.d" para binário; devolve 1 só se for um IPv4 válido
+    in_addr addr;
+    return inet_pton(AF_INET, ip.c_str(), &addr) == 1;
 }

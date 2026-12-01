@@ -18,8 +18,8 @@ class ClientTCP{
         ClientTCP(const ClientTCP&)            = delete;
         ClientTCP& operator=(const ClientTCP&) = delete;
 
-        // Faz o pedido; se a ligação falhar (connect, timeout, DS fecha a meio),
-        // repete-o numa ligação nova até TCP_MAX_TRIES vezes (config.h).
+        // Faz o pedido e lê a resposta (uma linha). Se a ligação falhar (connect, timeout,
+        // DS fecha a meio), repete-o numa ligação nova até TCP_MAX_TRIES vezes (config.hpp).
         // Em caso de erro mostra a causa e devolve false
         bool request(const std::string& msg, std::string& reply);
 
@@ -27,7 +27,7 @@ class ClientTCP{
         // Limite de segurança para uma resposta mal formada sem '\n'
         static const size_t MAX_REPLY = 1 << 20;
 
-        // Uma tentativa: socket -> connect -> envia msg -> lê até '\n' -> close.
+        // Uma tentativa numa TcpConn nova: connect -> envia msg -> lê até '\n' -> close.
         // Se falhar, retry diz se vale a pena tentar outra vez
         bool attempt(const std::string& msg, std::string& reply, bool& retry);
 
