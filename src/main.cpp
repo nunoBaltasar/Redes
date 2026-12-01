@@ -20,9 +20,8 @@
 
 using namespace std;
 
-// Flag do Ctrl+C (e, no processo filho, também do SIGTERM). Não é static porque o
-// servidor de peers (peer_server.cpp) também a lê
-volatile sig_atomic_t stopped = 0;
+// Flag do Ctrl+C. O servidor de peers (processo filho) tem a sua própria
+static volatile sig_atomic_t stopped = 0;
 
 static void signalHandler(int sig){
     (void)sig;
@@ -73,21 +72,33 @@ int main(int argc, char *argv[]){
         exit(1);
     }
 
+    // Socket de escuta do servidor de peers, criado ANTES do fork: se a porta estiver
+    // ocupada, o erro aparece já, quando ainda só há um processo
+    int listenFd;
+    try{
+        listenFd = createListenSocket(peerport);
+    }catch (const exception& e){
+        cerr << e.what() << "\n";
+        exit(1);
+    }
+
     // Servidor de peers num processo filho: atende os GET de outros users enquanto
     // este processo (o pai) trata dos comandos. Os dois correm ao mesmo tempo.
     cout.flush();                         // o filho não herda texto por escrever (sairia duplicado)
     cerr.flush();
+    pid_t parentPid = getpid();
     pid_t serverPid = fork();
     if (serverPid == -1){
         cerr << "fork: " << strerror(errno) << "\n";
+        close(listenFd);
         exit(1);
     }
     if (serverPid == 0){                  // ---- processo FILHO ----
-        sigaction(SIGTERM, &sa, nullptr); // o pai termina-o com SIGTERM: sai do ciclo de forma limpa
-        tcpPeerServer(peerport);
+        runPeerServer(listenFd, parentPid);
         _exit(0);                         // _exit: não corre destrutores nem esvazia buffers do pai
     }
                                           // ---- processo PAI: continua ----
+    close(listenFd);                      // só o filho aceita ligações
 
     // Nenhum dos dois liga ao DS aqui: o TCP só liga dentro de cada pedido
     unique_ptr<ClientUDP> ds;
@@ -97,6 +108,8 @@ int main(int argc, char *argv[]){
         dsTCP.reset(new ClientTCP(dsip, dsport));
     }catch (const exception& e){
         cerr << e.what() << "\n";
+        kill(serverPid, SIGTERM);         // o servidor já arrancou: não o deixar órfão
+        waitpid(serverPid, nullptr, 0);
         exit(1);
     }
 
