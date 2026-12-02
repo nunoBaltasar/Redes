@@ -28,6 +28,17 @@ static void signalHandler(int sig){
     stopped = 1;
 }
 
+// O servidor de peers (processo filho) ainda está vivo? Se já terminou, avisa e
+// recolhe-o (não fica zombie). serverPid passa a -1: já não há servidor para terminar
+static void checkPeerServer(pid_t& serverPid){
+    if (serverPid <= 0) return;
+    // WNOHANG: não espera. Devolve 0 se o filho está vivo, o PID dele se terminou
+    if (waitpid(serverPid, nullptr, WNOHANG) == serverPid){
+        cerr << "warning: the peer server stopped; other users cannot download from you\n";
+        serverPid = -1;
+    }
+}
+
 int main(int argc, char *argv[]){
     string peerport;
     string dsip   = DEF_DSIP;
@@ -117,6 +128,7 @@ int main(int argc, char *argv[]){
     User user{};
 
     while (!stopped && getline(cin, input)){
+        checkPeerServer(serverPid);
         stringstream ss(input);
         if (!(ss >> command)) continue;
         string w1, w2, extra;
@@ -176,8 +188,18 @@ int main(int argc, char *argv[]){
         cout << "\nInterrupted.\n";
     }
 
+    // Saída por Ctrl+C (stopped) ou por fim do input (Ctrl+D: cin.eof) com sessão aberta:
+    // fazer logout, para o DS não continuar a anunciar-nos como disponíveis (AVL).
+    // O comando exit continua a exigir logout antes (enunciado)
+    if ((stopped || cin.eof()) && user.getLIN()){
+        cout << "logging out...\n";
+        cmd_logout(user, *ds);
+    }
+
     // Termina o servidor de peers e espera por ele (não deixa processos órfãos nem zombies)
-    kill(serverPid, SIGTERM);
-    while (waitpid(serverPid, nullptr, 0) == -1 && errno == EINTR){}
+    if (serverPid > 0){
+        kill(serverPid, SIGTERM);
+        while (waitpid(serverPid, nullptr, 0) == -1 && errno == EINTR){}
+    }
     return 0;
 }
