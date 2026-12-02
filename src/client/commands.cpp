@@ -1,9 +1,15 @@
 #include "client/commands.hpp"
+#include "client/peer_client.hpp"
 #include "common/validation.hpp"
 
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
 
-#include <fstream>
+#include <cctype>
+#include <cerrno>
+#include <climits>
+#include <cstring>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -190,32 +196,47 @@ void cmd_list(ClientUDP& ds){
     checkResponseLST(reply);
 }
 
-// RVR OK [UID Fsize label publication_time availability]* -> tabela legível
-static void checkResponseVRS(const string& reply){
-    if (reply == "RVR NOK\n")                         { cout << "no peers available for this file\n"; return; }
-    if (reply == "RVR ERR\n" || reply == "ERR\n")    { printErr();                                    return; }
+// Uma versão de um ficheiro = um peer que o publicou (uma entrada do RVR)
+struct Version{ string uid, fsize, label, time, avail; };
+
+// publication_time no formato YYYYMMDD-HHMMSS (ex.: 20261026-165704)
+static bool validTime(string t){
+    if (t.length() != 15 || t[8] != '-') return false;
+    for (size_t i = 0; i < t.length(); i++)
+        if (i != 8 && !isdigit((unsigned char)t[i])) return false;
+    return true;
+}
+
+// RVR OK [UID Fsize label publication_time availability]*  -> lista de versões.
+// Valida a resposta TODA antes de devolver (para nunca se mostrar meia tabela).
+// Se não houver versões ou a resposta for inválida, mostra a mensagem e devolve false
+static bool parseVRS(string reply, vector<Version>& versions){
+    if (reply == "RVR NOK\n")                       { cout << "no peers available for this file\n"; return false; }
+    if (reply == "RVR ERR\n" || reply == "ERR\n")   { printErr();                                    return false; }
 
     stringstream ss(reply);
     string code, status;
     if (!(ss >> code >> status) || code != "RVR" || status != "OK"){
         cout << "unexpected reply: " << reply;
-        return;
+        return false;
     }
 
-    // Validar a resposta toda antes de imprimir, para não mostrar meia tabela
-    struct Version{ string uid, fsize, label, time, avail; };
-    vector<Version> versions;
     Version v;
     while (ss >> v.uid){
-        if (!(ss >> v.fsize >> v.label >> v.time >> v.avail) ||
-            (v.avail != "AVL" && v.avail != "NAV")){
+        // A data tem de ter o formato certo: o get compara-as como texto para
+        // escolher a mais recente, o que só dá a ordem certa com YYYYMMDD-HHMMSS
+        if (!(ss >> v.fsize >> v.label >> v.time >> v.avail) || !validate_uid(v.uid) ||
+            !validTime(v.time) || (v.avail != "AVL" && v.avail != "NAV")){
             cout << "unexpected reply: " << reply;
-            return;
+            return false;
         }
-        versions.push_back(v);
+        versions.push_back(v);              // push_back guarda uma CÓPIA do v
     }
-    if (versions.empty()){ cout << "no peers available for this file\n"; return; }
+    if (versions.empty()){ cout << "no peers available for this file\n"; return false; }
+    return true;
+}
 
+static void printVersions(vector<Version> versions){
     cout << left << setw(8)  << "UID"   << setw(12) << "Size (B)" << setw(22) << "Label"
                  << setw(17) << "Published" << "Status\n";
     for (const Version& ver : versions)
@@ -230,98 +251,107 @@ void cmd_versions(const string& filename, ClientTCP& dsTCP){
     }
     string reply;
     if (!dsTCP.request("VRS " + filename + '\n', reply)) return;   // o erro já foi mostrado
-    checkResponseVRS(reply);
+    vector<Version> versions;
+    if (parseVRS(reply, versions)) printVersions(versions);
 }
 
 
-static void checkResponseWHR(const string& reply, string& peerIP, string& peerTCPport){
-    if (reply == "RWH NOK\n") {
-        cout << "Publication or active session unavailable" <<endl;
-        peerIP = "";
-        peerTCPport = "";
-        return;
-    }
-
-    string buffer;
-    stringstream ss(reply);
-    ss >> buffer >> buffer >> peerIP >> peerTCPport;
-    cout << "The requested file has an online user with IP: " + peerIP + " and port: " + peerTCPport << endl;
-
-}
-
-void cmd_where(const string& filename,  ClientTCP& dsTCP, ClientUDP& ds, string& peerIP, string& peerTCPport){
-    if (!validate_filename(filename)){
-        cout << INVALID_FILENAME;
-        return;
-    }
+// WHR filename UID (UDP) -> RWH OK IP peerTCPport | RWH NOK | RWH ERR
+// Onde está o peer uid (e confirma que continua disponível). ip e port são de saída
+static bool locatePeer(string filename, string uid, ClientUDP& ds, string& ip, string& port){
     string reply;
-    if (!dsTCP.request("VRS " + filename + '\n', reply)) return;   // o erro já foi mostrado
+    if (!ds.sendAndReceive("WHR " + filename + " " + uid + "\n", reply)) return false;
 
-    if (reply == "RVR NOK\n")                         { cout << "no peers available for this file\n"; return; }
-    if (reply == "RVR ERR\n" || reply == "ERR\n")    { printErr();                                    return; }
+    if (reply == "RWH NOK\n"){
+        cout << "peer " << uid << " is no longer available for this file\n";
+        return false;
+    }
+    if (reply == "RWH ERR\n" || reply == "ERR\n"){ printErr(); return false; }
 
+    // [IP peerTCPport]*: se viessem vários pares, usa-se o primeiro
     stringstream ss(reply);
     string code, status;
-    if (!(ss >> code >> status) || code != "RVR" || status != "OK"){
+    if (reply.empty() || reply.back() != '\n' || !(ss >> code >> status >> ip >> port) ||
+        code != "RWH" || status != "OK" || !validate_ipv4(ip) || !validate_port(port)){
         cout << "unexpected reply: " << reply;
-        return;
+        return false;
     }
-
-    // Validar a resposta toda antes de imprimir, para não mostrar meia tabela
-    struct Version{ string uid, fsize, label, time, avail; };
-    Version v;
-    while (ss >> v.uid){
-        if (!(ss >> v.fsize >> v.label >> v.time >> v.avail) ||
-            (v.avail != "AVL" && v.avail != "NAV")){
-            cout << "unexpected reply: " << reply;
-            return;
-        }
-        if (v.avail == "AVL"){
-            break;
-        }
-    }
-    if (v.uid == ""){ cout << "no peers available for this file\n"; return; }
-    
-
-    if (!ds.sendAndReceive("WHR " + filename + " " + v.uid + '\n', reply)) return;
-
-    checkResponseWHR(reply, peerIP, peerTCPport);
-
+    return true;
 }
 
-static void checkResponseGET(const string& reply, const string& filename){
-    if (reply == "RVR NOK\n")                         { cout << "no files available\n"; return; }
-    stringstream ss(reply);
-    string code, status;
-    if (!(ss >> code >> status) || code != "RVR" || status != "OK"){
-        cout << "unexpected reply: " << reply;
-        return;
-    }
-    int fSize;
-    if (!(ss >> fSize)){
-        cout << "unexpected reply: " << reply;
-        return;
-    }
-    string fData;
-    ofstream outfile(filename);
-    while(1){
-        if (!(ss >> fData)){
-            cout << "unexpected reply: " << reply;
-            break;
-        }
-        outfile << fData;
-    }
-    outfile << endl;
-    outfile.close();
+// Escolhe o nome local onde guardar o ficheiro, sem nunca sobrescrever:
+// "a.txt", ou "a(1).txt", "a(2).txt"... se já existir. path é de saída.
+// O ficheiro é criado VAZIO com O_CREAT | O_EXCL (só cria se não existir, numa só
+// operação): o nome fica reservado e ninguém o apanha durante o download
+static bool reserveLocalName(string filename, string& path){
+    size_t dot  = filename.rfind('.');              // o filename já foi validado: tem '.'
+    string base = filename.substr(0, dot);
+    string ext  = filename.substr(dot);             // inclui o '.'
 
+    for (int i = 0; i < 1000; i++){
+        string candidate = (i == 0) ? filename : base + "(" + to_string(i) + ")" + ext;
+        int fd = open(candidate.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (fd != -1){
+            close(fd);
+            path = candidate;
+            return true;
+        }
+        if (errno != EEXIST){
+            cout << "cannot create '" << candidate << "': " << strerror(errno) << "\n";
+            return false;
+        }
+    }
+    cout << "too many copies of '" << filename << "' in this folder\n";
+    return false;
 }
 
-void cmd_get(const string& filename, ClientTCP& dsTCP){
-    if (!validate_filename(filename)){
-        cout << INVALID_FILENAME;
-        return;
-    }
+// get filename:
+//   1. VRS (TCP com o DS)    -> que peers têm o ficheiro (as versões)
+//   2. escolhe a versão AVL (online) mais recente
+//   3. WHR (UDP com o DS)    -> IP e porta desse peer (e confirma que está disponível)
+//   4. GET (TCP com o PEER)  -> recebe o ficheiro e guarda-o no diretório atual
+void cmd_get(string filename, User user, ClientUDP& ds, ClientTCP& dsTCP){
+    if (!validate_filename(filename)){ cout << INVALID_FILENAME; return; }
+
+    // 1. versões disponíveis
     string reply;
-    if (!dsTCP.request("GET " + filename + '\n', reply)) return;   // o erro já foi mostrado
-    checkResponseGET(reply, filename);
+    if (!dsTCP.request("VRS " + filename + "\n", reply)) return;     // o erro já foi mostrado
+    vector<Version> versions;
+    if (!parseVRS(reply, versions)) return;
+
+    // Se fui eu que publiquei este ficheiro, já o tenho
+    if (user.getLIN()){
+        for (const Version& v : versions)
+            if (v.uid == user.getUID()){ cout << "you are the publisher of this file\n"; return; }
+    }
+
+    // 2. a versão online mais recente (YYYYMMDD-HHMMSS: comparar como texto = comparar datas)
+    int chosen = -1;
+    for (size_t i = 0; i < versions.size(); i++)
+        if (versions[i].avail == "AVL" && (chosen == -1 || versions[i].time > versions[chosen].time))
+            chosen = i;
+    if (chosen == -1){ cout << "no peer is currently online with this file\n"; return; }
+    string uid = versions[chosen].uid;
+
+    // 3. onde está esse peer
+    string ip, port;
+    if (!locatePeer(filename, uid, ds, ip, port)) return;
+
+    // 4. transferência direta entre os dois peers
+    string savePath;
+    if (!reserveLocalName(filename, savePath)) return;
+
+    long long size = 0;
+    GetResult result = downloadFromPeer(ip, port, filename, savePath, size);
+
+    if (result == GetResult::OK){
+        char cwd[PATH_MAX];
+        string where = (getcwd(cwd, sizeof(cwd)) != nullptr) ? string(cwd) + "/" + savePath : savePath;
+        cout << "successful transfer: '" << filename << "' (" << size << " bytes) from peer "
+             << uid << ", saved as " << where << "\n";
+        return;
+    }
+    unlink(savePath.c_str());               // não ficou nada: apagar o nome reservado (vazio)
+    if (result == GetResult::NOT_AVAILABLE)
+        cout << "file not available at peer " << uid << "\n";
 }

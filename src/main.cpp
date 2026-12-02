@@ -116,8 +116,6 @@ int main(int argc, char *argv[]){
     string input, command;
     User user{};
 
-    string peerIP, peerTCPport;
-
     while (!stopped && getline(cin, input)){
         stringstream ss(input);
         if (!(ss >> command)) continue;
@@ -162,27 +160,13 @@ int main(int argc, char *argv[]){
                 cout << "versions: expected 1 argument (filename)\n"; continue;
             }
             cmd_versions(w1, *dsTCP);
-        }else if(command  == "where"){
-            if (!(ss >> w1) ||  (ss >> extra)){
-                cout << "versions: expected 1 arguments (filename)\n"; continue;
-            }
-            cmd_where(w1, *dsTCP, *ds, peerIP, peerTCPport);
-        }else if (command == "get"){ 
+
+        }else if (command == "get"){
             if (!(ss >> w1) || (ss >> extra)){
-                cout << "versions: expected 1 argument (filename)\n"; continue;
+                cout << "get: expected 1 argument (filename)\n"; continue;
             }
-            if (peerIP == "" || peerTCPport == ""){
-                cout << "no ip or port provided." << endl;
-                continue;
-            }
-            unique_ptr<ClientTCP> dsPeer;
-            try{
-                dsPeer.reset(new ClientTCP(peerIP, peerTCPport));
-            }catch (const exception& e){
-                cerr << e.what() << "\n";
-                exit(1);
-            }
-            cmd_get(w1, *dsTCP);
+            cmd_get(w1, user, *ds, *dsTCP);
+
         }else{
             cout << "unknown command '" << command << "'\n";
         }

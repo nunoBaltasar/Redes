@@ -18,7 +18,7 @@ void cmd_publish(User& user, const std::string& filename, const std::string& lab
 void cmd_remove(User& user, const std::string& filename, ClientUDP& ds);
 void cmd_list(ClientUDP& ds);
 void cmd_versions(const std::string& filename, ClientTCP& dsTCP);
-void cmd_where(const std::string& filename, ClientTCP& dsTCP, ClientUDP& ds, std::string& peerIP, std::string& peerTCPport);
-void cmd_get(const std::string& filename, ClientTCP& dsTCP);
+// get: VRS (DS) -> versão AVL mais recente -> WHR (DS) -> GET (peer) -> ficheiro local
+void cmd_get(std::string filename, User user, ClientUDP& ds, ClientTCP& dsTCP);
 
 #endif
