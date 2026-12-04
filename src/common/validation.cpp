@@ -9,7 +9,6 @@
 
 using namespace std;
 
-// unsigned char: passar um char negativo a isdigit/isalnum é comportamento indefinido
 static bool isDigit(unsigned char c)    { return isdigit(c); }
 static bool isAlnum(unsigned char c)    { return isalnum(c); }
 static bool isNameChar(unsigned char c) { return isalnum(c) || c == '-' || c == '_'; }
@@ -54,15 +53,13 @@ bool validate_fsize(long long fsize){
 }
 
 bool parse_fsize(string text, long long& size){
-    // O texto vem da rede: confirmar que são só dígitos, e no máximo 8 (enunciado),
-    // ANTES de converter. Assim um número gigante nunca chega ao atoll (overflow)
+    // Vem da rede: só dígitos e no máximo 8 antes de converter (evita overflow no atoll)
     if (text.empty() || text.length() > 8 || !allOf(text, isDigit)) return false;
     size = atoll(text.c_str());
     return validate_fsize(size);
 }
 
 bool validate_ipv4(string ip){
-    // inet_pton converte "a.b.c.d" para binário; devolve 1 só se for um IPv4 válido
     in_addr addr;
     return inet_pton(AF_INET, ip.c_str(), &addr) == 1;
 }

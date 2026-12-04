@@ -43,7 +43,7 @@ int TcpConn::lastErrno() const{
 }
 
 IoStatus TcpConn::fail(){
-    err = errno;                    // guardado já: escrever no cerr depois pode alterá-lo
+    err = errno;
     if (err == EINTR) return IoStatus::INTERRUPTED;
     // EAGAIN/EWOULDBLOCK: expirou o SO_RCVTIMEO/SO_SNDTIMEO; EINPROGRESS: expirou no connect
     if (err == EAGAIN || err == EWOULDBLOCK || err == EINPROGRESS) return IoStatus::TIMEOUT;
@@ -63,7 +63,6 @@ IoStatus TcpConn::setTimeouts(int timeoutSec){
 }
 
 IoStatus TcpConn::connectTo(const sockaddr* addr, socklen_t len, int timeoutSec){
-    // Se esta TcpConn já tinha uma ligação, fecha-a e começa do zero
     if (fd != -1) close(fd);
     buf.clear();
     start = 0;
@@ -82,8 +81,7 @@ IoStatus TcpConn::connectTo(const sockaddr* addr, socklen_t len, int timeoutSec)
 IoStatus TcpConn::writeAll(const char* data, size_t len){
     size_t sent = 0;
     while (sent < len){
-        // MSG_NOSIGNAL: escrever numa ligação que o outro lado já fechou dá -1 (EPIPE)
-        // em vez do sinal SIGPIPE, que mataria o processo
+        // MSG_NOSIGNAL: se o outro lado já fechou, dá EPIPE em vez do sinal SIGPIPE (que matava o processo)
         ssize_t n = send(fd, data + sent, len - sent, MSG_NOSIGNAL);
         if (n == -1) return fail();
         sent += n;
@@ -113,14 +111,14 @@ IoStatus TcpConn::fill(){
 IoStatus TcpConn::readLine(string& line, size_t maxLen){
     while (true){
         size_t nl = buf.find('\n', start);
-        if (nl != string::npos){ //npos == não encontrado
+        if (nl != string::npos){
             if (nl - start + 1 > maxLen) return IoStatus::TOO_LONG;
-            line.assign(buf, start, nl - start + 1);       // inclui o '\n'
+            line.assign(buf, start, nl - start + 1);
             start = nl + 1;
             return IoStatus::OK;
         }
         if (buf.size() - start > maxLen) return IoStatus::TOO_LONG;
-        IoStatus st = fill();                               // ainda não chegou o '\n'
+        IoStatus st = fill();
         if (st != IoStatus::OK) return st;
     }
 } 
@@ -130,7 +128,7 @@ IoStatus TcpConn::readToken(string& token, char& delim, size_t maxLen){
         size_t end = buf.find_first_of(" \n", start);
         if (end != string::npos){
             if (end - start > maxLen) return IoStatus::TOO_LONG;
-            token.assign(buf, start, end - start);          // sem o separador
+            token.assign(buf, start, end - start);
             delim = buf[end];
             start = end + 1;
             return IoStatus::OK;
@@ -151,7 +149,7 @@ IoStatus TcpConn::readByte(char& c){
     return IoStatus::OK;
 }
 
-// write() num ficheiro também pode escrever menos do que o pedido: repetir até acabar
+// O write também pode escrever menos do que o pedido
 static bool writeFile(int outFd, const char* data, size_t len){
     while (len > 0){
         ssize_t n = write(outFd, data, len);
@@ -166,7 +164,7 @@ static bool writeFile(int outFd, const char* data, size_t len){
 }
 
 IoStatus TcpConn::readToFile(int outFd, size_t n){
-    // 1.º os bytes que já estavam no buffer (chegaram junto com o que se leu antes)
+    // Primeiro os bytes que já estavam no buffer, depois o resto direto da rede
     size_t fromBuf = min(n, buf.size() - start);
     if (fromBuf > 0){
         if (!writeFile(outFd, buf.data() + start, fromBuf)){ err = errno; return IoStatus::LOCAL; }
@@ -174,7 +172,6 @@ IoStatus TcpConn::readToFile(int outFd, size_t n){
         n -= fromBuf;
     }
 
-    // 2.º o resto vem diretamente da rede para o ficheiro, aos blocos
     char chunk[FILE_CHUNK];
     while (n > 0){
         ssize_t got = recv(fd, chunk, min(n, sizeof(chunk)), 0);

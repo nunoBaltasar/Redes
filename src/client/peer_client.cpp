@@ -16,15 +16,13 @@
 using namespace std;
 
 namespace {
-    // O ficheiro temporário (.part) de uma tentativa. O destrutor apaga-o, a não ser
-    // que keep() tenha sido chamado: assim, em QUALQUER falha, o .part desaparece
+    // O .part de uma tentativa: o destrutor apaga-o, a não ser que keep() tenha sido chamado
     struct TempFile{
         string path;
         int    fd;
         bool   kept;
 
         TempFile(string p) : path(p), kept(false){
-            // O_TRUNC: se sobrou um .part de uma tentativa anterior, começa vazio
             fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
         }
         ~TempFile(){
@@ -55,7 +53,7 @@ static GetResult ioFailed(string what, IoStatus st, const TcpConn& conn, bool& r
 static GetResult attemptGet(const addrinfo* peer, string peerName, string filename,
                             string savePath, long long& size, bool& retry){
     retry = false;
-    TcpConn conn;                          // o destrutor fecha a ligação no fim
+    TcpConn conn;
 
     IoStatus st = conn.connectTo(peer->ai_addr, peer->ai_addrlen, TCP_TIMEOUT_SEC);
     if (st != IoStatus::OK) return ioFailed("connect to peer " + peerName, st, conn, retry);
@@ -86,14 +84,13 @@ static GetResult attemptGet(const addrinfo* peer, string peerName, string filena
     if (st != IoStatus::OK) return ioFailed("read", st, conn, retry);
     if (!parse_fsize(sizeText, size)) return protocolError("invalid Fsize '" + sizeText + "'", retry);
 
-    // Os bytes vão para o .part: um download incompleto nunca fica com o nome final
     TempFile tmp(savePath + ".part");
     if (tmp.fd == -1){
         cerr << "cannot create '" << tmp.path << "': " << strerror(errno) << "\n";
         return GetResult::FAILED;
     }
 
-    if (delim == ' '){                     // "RGT OK Fsize " + dados + "\n"
+    if (delim == ' '){
         st = conn.readToFile(tmp.fd, size);
         if (st != IoStatus::OK) return ioFailed("receiving file", st, conn, retry);
 
@@ -107,9 +104,8 @@ static GetResult attemptGet(const addrinfo* peer, string peerName, string filena
     }
     LOG_MSG("PEER <-", "RGT OK " + sizeText + " [" + sizeText + " bytes of data]\n");
 
-    // O ficheiro chegou completo: fechá-lo e dar-lhe o nome final
     int fd = tmp.fd;
-    tmp.fd = -1;                           // o destrutor do TempFile já não o fecha
+    tmp.fd = -1;
     if (close(fd) == -1 || rename(tmp.path.c_str(), savePath.c_str()) == -1){
         cerr << "cannot save '" << savePath << "': " << strerror(errno) << "\n";
         return GetResult::FAILED;

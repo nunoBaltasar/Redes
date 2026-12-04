@@ -20,16 +20,14 @@ const int TCP_MAX_TRIES   = 3;
 // get: nº de tentativas de descarregar do mesmo peer antes de desistir
 const int PEER_MAX_TRIES = 3;
 
-// Servidor de peers: máximo de uploads em simultâneo (uma thread por ligação) e
-// tamanho da fila do listen, onde os peers seguintes esperam por uma vaga
+// Servidor de peers: máximo de uploads em simultâneo e tamanho da fila do listen
 const int MAX_PEER_THREADS = 8;
 const int LISTEN_BACKLOG   = 16;
 
 // Fsize máximo (enunciado: 10 MB = 10 000 000 bytes)
 const long long MAX_FSIZE = 10000000;
 
-// Bytes de cada bloco ao transferir ficheiros: o ficheiro nunca precisa de caber
-// todo em memória, e são poucas chamadas a read/send
+// Tamanho de cada bloco ao transferir ficheiros
 const std::size_t FILE_CHUNK = 64 * 1024;
 
 #endif

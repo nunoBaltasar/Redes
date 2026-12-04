@@ -33,9 +33,7 @@ bool ClientTCP::request(const string& msg, string& reply){
     return false;
 }
 
-// Mostra a causa da falha (exceto no Ctrl+C, que o main trata) e decide se vale a pena
-// repetir: timeout, ligação cortada ou recusada sim; Ctrl+C, falha local ou resposta
-// demasiado longa não
+// Mostra a causa da falha e decide se vale a pena repetir (timeout/ligação cortada sim; Ctrl+C não)
 static bool failed(string what, IoStatus st, const TcpConn& conn, bool& retry){
     if (st != IoStatus::INTERRUPTED)
         cerr << what << ": " << ioStatusText(st, conn.lastErrno()) << "\n";
@@ -44,7 +42,7 @@ static bool failed(string what, IoStatus st, const TcpConn& conn, bool& retry){
 }
 
 bool ClientTCP::attempt(const string& msg, string& reply, bool& retry){
-    TcpConn conn;     // uma ligação nova por tentativa; o destrutor fecha-a no fim
+    TcpConn conn;
 
     IoStatus st = conn.connectTo(res->ai_addr, res->ai_addrlen, timeoutSec);
     if (st != IoStatus::OK) return failed("connect to DS " + host + ":" + port, st, conn, retry);
@@ -53,7 +51,6 @@ bool ClientTCP::attempt(const string& msg, string& reply, bool& retry){
     if (st != IoStatus::OK) return failed("write", st, conn, retry);
     LOG_MSG("TCP ->", msg);
 
-    // A resposta pode chegar aos pedaços: readLine junta-os até ao '\n'
     st = conn.readLine(reply, MAX_REPLY);
     if (st != IoStatus::OK) return failed("read", st, conn, retry);
     LOG_MSG("TCP <-", reply);

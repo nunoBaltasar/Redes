@@ -37,8 +37,7 @@ static void checkResponseLogin(const string& reply, User& user, const string& ui
 
 static void checkResponseLOU(const string& reply, User& user){
     if      (reply == "RLO OK\n")  { cout << "successful logout\n";    user.setLOUT(); }
-    // NLG/UNR: para o DS já não há sessão (ex.: o RLO OK perdeu-se e isto é a retransmissão),
-    // por isso o estado local também passa a logout
+    // NLG/UNR: para o DS já não há sessão (ex.: perdeu-se o RLO OK), logout local
     else if (reply == "RLO NLG\n") { cout << "user not logged in\n";   user.setLOUT(); }
     else if (reply == "RLO WRP\n") { cout << "incorrect password\n";                  }
     else if (reply == "RLO UNR\n") { cout << "unknown user\n";         user.setLOUT(); }
@@ -48,7 +47,7 @@ static void checkResponseLOU(const string& reply, User& user){
 
 static void checkResponseUNR(const string& reply, User& user){
     if      (reply == "RUR OK\n")  { cout << "successful unregister\n";         user.setLOUT(); }
-    // NOK/UNR: para o DS já não há sessão, por isso o estado local também passa a logout
+    // NOK/UNR: para o DS já não há sessão, logout local
     else if (reply == "RUR NOK\n") { cout << "user not logged in\n";            user.setLOUT(); }
     else if (reply == "RUR WRP\n") { cout << "incorrect unregister attempt\n";                  }
     else if (reply == "RUR UNR\n") { cout << "unknown user\n";                  user.setLOUT(); }
@@ -68,7 +67,7 @@ static void checkResponsePUB(const string& reply){
 
 static void checkResponseREM(const string& reply){
     if (reply == "RRM OK\n") { cout << "successful removal\n";}
-    else if (reply == "RRM NOK\n") { cout << "resource not found\n";} // NOK: não foi publicado por ESTE user (não se removem publicações de outros)
+    else if (reply == "RRM NOK\n") { cout << "resource not found\n";}
     else if (reply == "RRM UNR\n") {cout << "user not registered\n";}
     else if (reply == "RRM WRP\n") {cout << "incorrect password\n";}
     else if (reply == "RRM NLG\n") {cout << "user not logged in\n";}
@@ -173,7 +172,7 @@ static void checkResponseLST(const string& reply){
         return;
     }
 
-    // Validar a resposta toda antes de imprimir, para não mostrar meia lista
+    // Valida a resposta toda antes de imprimir
     vector<string> files;
     string name;
     while (ss >> name){
@@ -183,7 +182,7 @@ static void checkResponseLST(const string& reply){
         }
         files.push_back(name);
     }
-    if (files.empty()){ cout << "unexpected reply: " << reply; return; }   // OK sem nenhum nome
+    if (files.empty()){ cout << "unexpected reply: " << reply; return; }
 
     cout << files.size() << " file(s) available:\n";
     for (size_t i = 0; i < files.size(); i++)
@@ -207,9 +206,7 @@ static bool validTime(string t){
     return true;
 }
 
-// RVR OK [UID Fsize label publication_time availability]*  -> lista de versões.
-// Valida a resposta TODA antes de devolver (para nunca se mostrar meia tabela).
-// Se não houver versões ou a resposta for inválida, mostra a mensagem e devolve false
+// RVR OK [UID Fsize label publication_time availability]* -> versions (valida tudo antes)
 static bool parseVRS(string reply, vector<Version>& versions){
     if (reply == "RVR NOK\n")                       { cout << "no peers available for this file\n"; return false; }
     if (reply == "RVR ERR\n" || reply == "ERR\n")   { printErr();                                    return false; }
@@ -223,14 +220,13 @@ static bool parseVRS(string reply, vector<Version>& versions){
 
     Version v;
     while (ss >> v.uid){
-        // A data tem de ter o formato certo: o get compara-as como texto para
-        // escolher a mais recente, o que só dá a ordem certa com YYYYMMDD-HHMMSS
+        // Formato YYYYMMDD-HHMMSS: o get compara as datas como texto
         if (!(ss >> v.fsize >> v.label >> v.time >> v.avail) || !validate_uid(v.uid) ||
             !validTime(v.time) || (v.avail != "AVL" && v.avail != "NAV")){
             cout << "unexpected reply: " << reply;
             return false;
         }
-        versions.push_back(v);              // push_back guarda uma CÓPIA do v
+        versions.push_back(v);
     }
     if (versions.empty()){ cout << "no peers available for this file\n"; return false; }
     return true;
@@ -250,14 +246,13 @@ void cmd_versions(const string& filename, ClientTCP& dsTCP){
         return;
     }
     string reply;
-    if (!dsTCP.request("VRS " + filename + '\n', reply)) return;   // o erro já foi mostrado
+    if (!dsTCP.request("VRS " + filename + '\n', reply)) return;
     vector<Version> versions;
     if (parseVRS(reply, versions)) printVersions(versions);
 }
 
 
-// WHR filename UID (UDP) -> RWH OK IP peerTCPport | RWH NOK | RWH ERR
-// Onde está o peer uid (e confirma que continua disponível). ip e port são de saída
+// WHR filename UID -> RWH OK IP peerTCPport: onde está o peer uid (ip e port são de saída)
 static bool locatePeer(string filename, string uid, ClientUDP& ds, string& ip, string& port){
     string reply;
     if (!ds.sendAndReceive("WHR " + filename + " " + uid + "\n", reply)) return false;
@@ -279,14 +274,12 @@ static bool locatePeer(string filename, string uid, ClientUDP& ds, string& ip, s
     return true;
 }
 
-// Escolhe o nome local onde guardar o ficheiro, sem nunca sobrescrever:
-// "a.txt", ou "a(1).txt", "a(2).txt"... se já existir. path é de saída.
-// O ficheiro é criado VAZIO com O_CREAT | O_EXCL (só cria se não existir, numa só
-// operação): o nome fica reservado e ninguém o apanha durante o download
+// Escolhe o nome local sem sobrescrever: a.txt, a(1).txt, ... (path é de saída).
+// O_CREAT | O_EXCL cria o ficheiro só se não existir: o nome fica reservado durante o download
 static bool reserveLocalName(string filename, string& path){
-    size_t dot  = filename.rfind('.');              // o filename já foi validado: tem '.'
+    size_t dot  = filename.rfind('.');
     string base = filename.substr(0, dot);
-    string ext  = filename.substr(dot);             // inclui o '.'
+    string ext  = filename.substr(dot);
 
     for (int i = 0; i < 1000; i++){
         string candidate = (i == 0) ? filename : base + "(" + to_string(i) + ")" + ext;
@@ -313,19 +306,17 @@ static bool reserveLocalName(string filename, string& path){
 void cmd_get(string filename, User user, ClientUDP& ds, ClientTCP& dsTCP){
     if (!validate_filename(filename)){ cout << INVALID_FILENAME; return; }
 
-    // 1. versões disponíveis
     string reply;
-    if (!dsTCP.request("VRS " + filename + "\n", reply)) return;     // o erro já foi mostrado
+    if (!dsTCP.request("VRS " + filename + "\n", reply)) return;
     vector<Version> versions;
     if (!parseVRS(reply, versions)) return;
 
-    // Se fui eu que publiquei este ficheiro, já o tenho
     if (user.getLIN()){
         for (const Version& v : versions)
             if (v.uid == user.getUID()){ cout << "you are the publisher of this file\n"; return; }
     }
 
-    // 2. a versão online mais recente (YYYYMMDD-HHMMSS: comparar como texto = comparar datas)
+    // Versão online mais recente (YYYYMMDD-HHMMSS: comparar como texto = comparar datas)
     int chosen = -1;
     for (size_t i = 0; i < versions.size(); i++)
         if (versions[i].avail == "AVL" && (chosen == -1 || versions[i].time > versions[chosen].time))
@@ -333,11 +324,9 @@ void cmd_get(string filename, User user, ClientUDP& ds, ClientTCP& dsTCP){
     if (chosen == -1){ cout << "no peer is currently online with this file\n"; return; }
     string uid = versions[chosen].uid;
 
-    // 3. onde está esse peer
     string ip, port;
     if (!locatePeer(filename, uid, ds, ip, port)) return;
 
-    // 4. transferência direta entre os dois peers
     string savePath;
     if (!reserveLocalName(filename, savePath)) return;
 
@@ -351,7 +340,7 @@ void cmd_get(string filename, User user, ClientUDP& ds, ClientTCP& dsTCP){
              << uid << ", saved as " << where << "\n";
         return;
     }
-    unlink(savePath.c_str());               // não ficou nada: apagar o nome reservado (vazio)
+    unlink(savePath.c_str());
     if (result == GetResult::NOT_AVAILABLE)
         cout << "file not available at peer " << uid << "\n";
 }

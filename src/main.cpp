@@ -20,7 +20,7 @@
 
 using namespace std;
 
-// Flag do Ctrl+C. O servidor de peers (processo filho) tem a sua própria
+// Flag do Ctrl+C
 static volatile sig_atomic_t stopped = 0;
 
 static void signalHandler(int sig){
@@ -28,11 +28,9 @@ static void signalHandler(int sig){
     stopped = 1;
 }
 
-// O servidor de peers (processo filho) ainda está vivo? Se já terminou, avisa e
-// recolhe-o (não fica zombie). serverPid passa a -1: já não há servidor para terminar
+// Se o servidor de peers terminou, avisa e recolhe-o (não fica zombie)
 static void checkPeerServer(pid_t& serverPid){
     if (serverPid <= 0) return;
-    // WNOHANG: não espera. Devolve 0 se o filho está vivo, o PID dele se terminou
     if (waitpid(serverPid, nullptr, WNOHANG) == serverPid){
         cerr << "warning: the peer server stopped; other users cannot download from you\n";
         serverPid = -1;
@@ -83,8 +81,7 @@ int main(int argc, char *argv[]){
         exit(1);
     }
 
-    // Socket de escuta do servidor de peers, criado ANTES do fork: se a porta estiver
-    // ocupada, o erro aparece já, quando ainda só há um processo
+    // Criado antes do fork: se a porta estiver ocupada, o erro aparece já
     int listenFd;
     try{
         listenFd = createListenSocket(peerport);
@@ -93,8 +90,7 @@ int main(int argc, char *argv[]){
         exit(1);
     }
 
-    // Servidor de peers num processo filho: atende os GET de outros users enquanto
-    // este processo (o pai) trata dos comandos. Os dois correm ao mesmo tempo.
+    // Filho: servidor de peers. Pai: comandos do utilizador
     cout.flush();                         // o filho não herda texto por escrever (sairia duplicado)
     cerr.flush();
     pid_t parentPid = getpid();
@@ -104,14 +100,12 @@ int main(int argc, char *argv[]){
         close(listenFd);
         exit(1);
     }
-    if (serverPid == 0){                  // ---- processo FILHO ----
+    if (serverPid == 0){
         runPeerServer(listenFd, parentPid);
-        _exit(0);                         // _exit: não corre destrutores nem esvazia buffers do pai
+        _exit(0);                         // _exit: não corre os destrutores nem esvazia os buffers do pai
     }
-                                          // ---- processo PAI: continua ----
-    close(listenFd);                      // só o filho aceita ligações
+    close(listenFd);
 
-    // Nenhum dos dois liga ao DS aqui: o TCP só liga dentro de cada pedido
     unique_ptr<ClientUDP> ds;
     unique_ptr<ClientTCP> dsTCP;
     try{
@@ -188,15 +182,13 @@ int main(int argc, char *argv[]){
         cout << "\nInterrupted.\n";
     }
 
-    // Saída por Ctrl+C (stopped) ou por fim do input (Ctrl+D: cin.eof) com sessão aberta:
-    // fazer logout, para o DS não continuar a anunciar-nos como disponíveis (AVL).
-    // O comando exit continua a exigir logout antes (enunciado)
+    // Ctrl+C ou Ctrl+D com sessão aberta: fazer logout
     if ((stopped || cin.eof()) && user.getLIN()){
         cout << "logging out...\n";
         cmd_logout(user, *ds);
     }
 
-    // Termina o servidor de peers e espera por ele (não deixa processos órfãos nem zombies)
+    // Termina o servidor de peers e espera por ele
     if (serverPid > 0){
         kill(serverPid, SIGTERM);
         while (waitpid(serverPid, nullptr, 0) == -1 && errno == EINTR){}

@@ -33,11 +33,9 @@ using namespace std;
 // O pedido ("GET " + filename de 24 chars + "\n") cabe com folga em 128 bytes
 static const size_t MAX_REQUEST = 128;
 
-// ---- Estado partilhado pelo ciclo do accept e pelas threads ----
-// serverStop: posta a 1 pelo SIGTERM (do pai) ou SIGINT (Ctrl+C)
+// serverStop: posto a 1 pelo SIGTERM (do pai) ou SIGINT (Ctrl+C)
 static volatile sig_atomic_t serverStop = 0;
-// activeThreads: uploads em curso. Protegido pelo mutex; o accept espera na
-// condition_variable enquanto houver MAX_PEER_THREADS ocupadas
+// activeThreads: uploads em curso (protegido pelo mutex)
 static mutex              slotsMutex;
 static condition_variable slotFreed;
 static int                activeThreads = 0;
@@ -48,8 +46,7 @@ static void serverSignalHandler(int sig){
 }
 
 namespace {
-    // Uma vaga ocupada por uma thread. O destrutor liberta-a e acorda o accept,
-    // seja qual for o return por onde a thread sai
+    // Liberta a vaga da thread e acorda o accept, seja qual for o return por onde sai
     struct SlotGuard{
         ~SlotGuard(){
             lock_guard<mutex> lock(slotsMutex);
@@ -60,16 +57,12 @@ namespace {
 }
 
 
-// Trata UM pedido de um peer (corre numa thread):
-//   ficheiro existe     -> "RGT OK Fsize " + bytes do ficheiro + "\n"
-//   ficheiro não existe -> "RGT NOK\n"
-//   pedido GET inválido -> "RGT ERR\n"
-//   outra mensagem      -> "ERR\n"
-// No fim o servidor fecha a ligação (indicação do professor): o destrutor da TcpConn
+// Trata um pedido (numa thread): RGT OK Fsize data | RGT NOK | RGT ERR | ERR.
+// No fim o servidor fecha a ligação (destrutor da TcpConn)
 static void handleConnection(int fd){
     SlotGuard slot;
 
-    TcpConn conn(fd);                     // adota o socket do accept; fecha-o ao sair
+    TcpConn conn(fd);
 
     conn.setTimeouts(TCP_TIMEOUT_SEC);    // um peer calado não prende a thread para sempre
 
@@ -77,9 +70,7 @@ static void handleConnection(int fd){
     IoStatus st = conn.readLine(request, MAX_REQUEST);
     if (st == IoStatus::TOO_LONG){
         conn.writeAll("ERR\n");
-        // Ainda há bytes do pedido por ler: fechar já faria o sistema enviar um RST,
-        // que pode apagar o ERR antes de o peer o ler. Por isso fecha-se só o envio
-        // (FIN normal) e descarta-se o resto até o peer fechar (ou dar timeout)
+        // Fecha só o envio e descarta o resto: um close agora mandava RST e o peer podia perder o ERR
         shutdown(fd, SHUT_WR);
         char trash[MAX_REQUEST];
         while (recv(fd, trash, sizeof(trash), 0) > 0){}
@@ -94,16 +85,13 @@ static void handleConnection(int fd){
 
     if (status != "GET"){ conn.writeAll("ERR\n"); return; }
 
-    // Tem de ser exatamente "GET <nome>\n": um só espaço e um nome válido
-    // (a validação também impede pedir ficheiros fora desta pasta, ex. "../x.txt")
+    // Exatamente "GET <nome>\n" (a validação também impede "../x.txt")
     if (ss >> extra || !validate_filename(filename) || request != "GET " + filename + "\n"){
         conn.writeAll("RGT ERR\n");
         return;
     }
 
-    // open + fstat: verifica-se o ficheiro JÁ ABERTO, que é o mesmo que vai ser enviado
-    // (com stat + open, o ficheiro podia ser trocado entre os dois).
-    // O_NONBLOCK: se o nome for um pipe (FIFO), o open não fica à espera
+    // fstat do ficheiro já aberto (é o mesmo que se envia); O_NONBLOCK: um FIFO não bloqueia o open
     int file = open(filename.c_str(), O_RDONLY | O_NONBLOCK);
     if (file == -1){ conn.writeAll("RGT NOK\n"); return; }
     struct stat info;
@@ -116,7 +104,6 @@ static void handleConnection(int fd){
     string header = "RGT OK " + to_string(info.st_size) + " ";
     if (conn.writeAll(header) != IoStatus::OK){ close(file); return; }
 
-    // O ficheiro vai aos blocos: nunca precisa de caber todo em memória
     char chunk[FILE_CHUNK];
     off_t left = info.st_size;
     while (left > 0){
@@ -127,7 +114,7 @@ static void handleConnection(int fd){
     }
     close(file);
 
-    // Só termina com '\n' se enviou o ficheiro todo: assim o peer deteta envios incompletos
+    // '\n' só se enviou tudo: o peer deteta envios incompletos
     if (left == 0){
         conn.writeAll("\n");
         LOG_MSG("SERVER ->", header + "[" + to_string(info.st_size) + " bytes of data]\n");
@@ -140,7 +127,7 @@ int createListenSocket(string port){
     addrinfo* res = nullptr;
     hints.ai_family   = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
-    hints.ai_flags    = AI_PASSIVE;        // com NULL: escutar em todas as interfaces
+    hints.ai_flags    = AI_PASSIVE;
 
     int errcode = getaddrinfo(NULL, port.c_str(), &hints, &res);
     if (errcode != 0) throw runtime_error(string("getaddrinfo: ") + gai_strerror(errcode));
@@ -157,7 +144,7 @@ int createListenSocket(string port){
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
 
     if (bind(fd, res->ai_addr, res->ai_addrlen) == -1 || listen(fd, LISTEN_BACKLOG) == -1){
-        string msg = strerror(errno);      // guardado antes de close/freeaddrinfo o alterarem
+        string msg = strerror(errno);
         freeaddrinfo(res);
         close(fd);
         throw runtime_error("cannot listen on port " + port + ": " + msg);
@@ -167,13 +154,11 @@ int createListenSocket(string port){
 }
 
 void runPeerServer(int listenFd, pid_t parentPid){
-    // Se o pai morrer (até com kill -9), o sistema envia SIGTERM a este processo.
-    // O getppid apanha o caso de o pai ter morrido antes de esta linha correr
+    // Morre com o pai (até com kill -9); o getppid apanha o caso de o pai já ter morrido
     prctl(PR_SET_PDEATHSIG, SIGTERM);
     if (getppid() != parentPid) return;
 
-    // Sinais próprios do servidor. sa_flags = 0 (sem SA_RESTART): o accept é
-    // interrompido (EINTR) e o ciclo volta a testar o serverStop
+    // sa_flags = 0 (sem SA_RESTART): o accept é interrompido e o ciclo vê o serverStop
     struct sigaction sa{};
     sigemptyset(&sa.sa_mask);
     sa.sa_handler = serverSignalHandler;
@@ -181,22 +166,19 @@ void runPeerServer(int listenFd, pid_t parentPid){
     sigaction(SIGTERM, &sa, nullptr);
     sigaction(SIGINT,  &sa, nullptr);
 
-    // O accept acorda de segundo a segundo mesmo sem ligações: assim um sinal que chegue
-    // entre o teste do while e a chamada ao accept nunca o deixa bloqueado para sempre
+    // O accept acorda a cada 1 s: um sinal entre o while e o accept não o bloqueia para sempre
     timeval tick{};
     tick.tv_sec = 1;
     setsockopt(listenFd, SOL_SOCKET, SO_RCVTIMEO, &tick, sizeof(tick));
 
-    // As threads de upload nascem com estes sinais bloqueados: o SIGTERM/SIGINT é sempre
-    // entregue a esta thread (a do accept), que é a única que precisa de o ver
+    // As threads de upload nascem com estes sinais bloqueados: só a do accept os recebe
     sigset_t workerMask;
     sigemptyset(&workerMask);
     sigaddset(&workerMask, SIGINT);
     sigaddset(&workerMask, SIGTERM);
 
     while (!serverStop){
-        // 1. Esperar por uma vaga. Acorda de segundo a segundo para testar o serverStop
-        //    (um handler de sinal não pode chamar notify numa condition_variable)
+        // 1. Esperar por uma vaga (acorda a cada 1 s para ver o serverStop)
         {
             unique_lock<mutex> lock(slotsMutex);
             while (activeThreads >= MAX_PEER_THREADS && !serverStop)
@@ -204,7 +186,7 @@ void runPeerServer(int listenFd, pid_t parentPid){
         }
         if (serverStop) break;
 
-        // 2. Aceitar um peer (os que chegam enquanto não há vaga esperam na fila do listen)
+        // 2. Aceitar um peer (sem vaga, os seguintes esperam na fila do listen)
         int fd = accept(listenFd, nullptr, nullptr);
         if (fd == -1){
             int err = errno;
@@ -220,7 +202,7 @@ void runPeerServer(int listenFd, pid_t parentPid){
             activeThreads++;
         }
         sigset_t oldMask;
-        pthread_sigmask(SIG_BLOCK, &workerMask, &oldMask);    // a thread herda esta máscara
+        pthread_sigmask(SIG_BLOCK, &workerMask, &oldMask);
         try{
             thread(handleConnection, fd).detach();
         }catch (const system_error& e){
@@ -229,7 +211,7 @@ void runPeerServer(int listenFd, pid_t parentPid){
             lock_guard<mutex> lock(slotsMutex);
             activeThreads--;
         }
-        pthread_sigmask(SIG_SETMASK, &oldMask, nullptr);       // esta thread volta a recebê-los
+        pthread_sigmask(SIG_SETMASK, &oldMask, nullptr);
     }
 
     // Já não se aceitam peers novos; os uploads em curso têm até TCP_TIMEOUT_SEC + 1 s

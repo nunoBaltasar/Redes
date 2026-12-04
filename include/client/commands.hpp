@@ -7,9 +7,7 @@
 
 #include <string>
 
-// Um comando do utilizador = validar localmente -> montar o pedido -> enviar/receber
-// -> interpretar a resposta (mostrar o resultado e atualizar o User).
-// Os erros são todos mostrados aqui dentro; nenhum termina o programa.
+// Cada comando: validar -> enviar o pedido -> mostrar a resposta. Nenhum erro termina o programa
 
 void cmd_login(const std::string& uid, const std::string& pw, const std::string& peerport, User& user, ClientUDP& ds);
 void cmd_logout(User& user, ClientUDP& ds);

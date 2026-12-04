@@ -6,14 +6,11 @@
 
 // Servidor TCP de peers: escuta na porta do -m e responde a "GET filename".
 
-// Cria o socket de escuta (socket -> SO_REUSEADDR -> bind -> listen).
-// Chamada no PAI, antes do fork: se a porta estiver ocupada, o erro aparece logo
-// ao arrancar. Lança std::runtime_error se falhar
+// Cria o socket de escuta. Chamada antes do fork: porta ocupada = erro no arranque
 int createListenSocket(std::string port);
 
-// Corre no processo FILHO: aceita ligações e serve cada GET numa thread
-// (no máximo MAX_PEER_THREADS ao mesmo tempo). Só volta quando receber SIGTERM/SIGINT,
-// ou se o pai (parentPid) já tiver morrido
+// Processo filho: serve cada GET numa thread (no máximo MAX_PEER_THREADS);
+// volta com SIGTERM/SIGINT ou se o pai já tiver morrido
 void runPeerServer(int listenFd, pid_t parentPid);
 
 #endif

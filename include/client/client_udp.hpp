@@ -20,9 +20,7 @@ class ClientUDP{
         bool send(const std::string& request);
         // Só aceita datagramas vindos do DS. Em timeout devolve false com errno = EAGAIN
         bool receive(std::string& reply);
-        // Envia e espera resposta; em timeout retransmite até UDP_MAX_TRIES vezes (config.h).
-        // Repetir um pedido é seguro porque o user.cpp alinha o estado local com a
-        // resposta (ex.: RLO NLG -> logout local)
+        // Envia e espera a resposta; em timeout repete até UDP_MAX_TRIES vezes
         bool sendAndReceive(const std::string& request, std::string& reply);
 
     private:

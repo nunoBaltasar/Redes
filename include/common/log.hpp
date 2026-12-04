@@ -1,9 +1,7 @@
 #ifndef LOG_HPP
 #define LOG_HPP
 
-// Modo verbose: mostra em stderr cada mensagem trocada com o DS.
-// Só para desenvolvimento: ativa-se com `make VERBOSE=1`. O `make` normal
-// (o da entrega) compila sem ele e a macro não gera código nenhum.
+// make VERBOSE=1: mostra em stderr cada mensagem trocada (o make normal não gera código)
 
 #ifdef VERBOSE
 

@@ -7,13 +7,13 @@
 
 // Porque é que uma operação numa ligação TCP terminou
 enum class IoStatus{
-    OK,            // correu bem
-    CLOSED,        // o outro lado fechou a ligação antes de chegar o esperado (recv devolveu 0)
-    TIMEOUT,       // passou o tempo de SO_RCVTIMEO/SO_SNDTIMEO (ou do connect) sem resposta
+    OK,
+    CLOSED,        // o outro lado fechou a ligação (recv devolveu 0)
+    TIMEOUT,       // expirou o SO_RCVTIMEO/SO_SNDTIMEO ou o connect
     ERROR,         // outro erro de rede: ligação recusada, reset, EPIPE...
     INTERRUPTED,   // interrompido por um sinal (Ctrl+C)
-    TOO_LONG,      // mensagem maior do que o máximo permitido
-    LOCAL          // falha local (criar/configurar o socket, escrever no disco): repetir não resolve
+    TOO_LONG,
+    LOCAL          // falha local (socket, disco): repetir não resolve
 };
 
 // Texto para mostrar ao utilizador (err é o errno guardado no momento do erro)
@@ -22,19 +22,13 @@ std::string ioStatusText(IoStatus st, int err);
 bool ioRetryable(IoStatus st);
 
 
-// Uma ligação TCP. Cada ligação tem a sua própria TcpConn:
-//   - no cliente começa vazia e connectTo cria o socket e liga;
-//   - no servidor "adota" o socket que o accept devolveu (já ligado).
-// É dona do socket: o destrutor fecha-o, seja qual for o caminho por onde se sai.
-//
-// O TCP é um fluxo de bytes: um send pode enviar menos do que o pedido e uma mensagem
-// pode chegar aos pedaços. Todas as funções repetem as chamadas até completar, todas
-// respeitam os timeouts e nenhuma escrita gera SIGPIPE.
+// Uma ligação TCP (RAII: o destrutor fecha o socket). Envia e lê mensagens completas,
+// com timeouts e sem SIGPIPE
 class TcpConn{
     public:
-        TcpConn();                    // vazia (sem socket)
-        explicit TcpConn(int fd);     // adota um socket já ligado
-        ~TcpConn();                   // close(fd)
+        TcpConn();
+        explicit TcpConn(int fd);     // adota o socket devolvido pelo accept
+        ~TcpConn();
 
         // Copiar faria duas TcpConn fechar o mesmo socket
         TcpConn(const TcpConn&) = delete;
@@ -51,10 +45,8 @@ class TcpConn{
 
         // Lê até ao '\n' (incluído em line). Mais de maxLen bytes sem '\n' -> TOO_LONG
         IoStatus readLine(std::string& line, std::size_t maxLen);
-        // Lê uma palavra terminada por ' ' ou '\n'. O separador é consumido e
-        // devolvido em delim (para se saber se a mensagem acabou ou continua)
+        // Lê uma palavra até ' ' ou '\n'; o separador vai em delim
         IoStatus readToken(std::string& token, char& delim, std::size_t maxLen);
-        // Lê exatamente 1 byte
         IoStatus readByte(char& c);
         // Lê exatamente n bytes e escreve-os no ficheiro aberto outFd (dados binários)
         IoStatus readToFile(int outFd, std::size_t n);
@@ -69,9 +61,7 @@ class TcpConn{
 
         int         fd;
         int         err;
-        // Bytes já recebidos mas ainda não consumidos: buf[start..].
-        // Um recv pode trazer mais do que o pedido (ex.: o cabeçalho "RGT OK 1234 " e o
-        // início do ficheiro juntos); o que sobra fica aqui para a leitura seguinte
+        // Bytes recebidos mas ainda não lidos (buf[start..]): um recv pode trazer mais do que o pedido
         std::string buf;
         std::size_t start;
 };
