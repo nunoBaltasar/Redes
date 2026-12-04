@@ -1,7 +1,7 @@
 # Redes
 Projeto de redes: **NetBoX** (Redes de Computadores 2026/2027, LEIC Alameda), Fase III.
 
-Grupo XX: `<número> <nome>`, `<número> <nome>`
+Grupo 50: `114854 João Vitor Paz Lobo Almeida`, `114559 Nuno Baltasar da Conceição Norton Pinto Teixeira`
 
 Partilha de ficheiros entre utilizadores (peers). Um Directory Server (DS), fornecido pelos docentes, guarda quem está registado, quem tem login feito e quem publicou cada ficheiro. Os ficheiros em si passam **diretamente de um user para outro**.
 
@@ -116,9 +116,3 @@ Do outro lado, o servidor de peers recebe o `GET`, confirma que o ficheiro exist
 - Nenhum erro de rede termina o programa; `SIGPIPE` é ignorado.
 - Ctrl+C ou Ctrl+D com sessão aberta: faz logout antes de sair.
 - Se o processo principal terminar, o servidor de peers termina também.
-
-
-## Limitações
-
-- Fora da rede do LT5, o NAT pode impedir outros peers de se ligarem a este user.
-- O arranque do servidor usa `prctl` (específico de Linux).
